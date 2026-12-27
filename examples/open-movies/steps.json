@@ -1,0 +1,18 @@
+[
+  { "wait": { "selector": ".banner" } },
+  { "expect": { "selector": ".grid .card", "countMin": 4 } },
+  { "screenshot": "01-open-movies-home.png" },
+  { "tap": "[data-open='big-buck-bunny']" },
+  { "wait": { "selector": ".hero" } },
+  { "expect": { "text": "CC BY 3.0" } },
+  { "screenshot": "02-open-movies-detail.png" },
+  { "tap": "[data-play-main]" },
+  { "wait": { "player": "playing" } },
+  { "screenshot": "03-open-movies-playing.png" },
+  { "player": "close" },
+  { "tap": "[data-back]" },
+  { "wait": 250 },
+  { "tap": "[data-tab='credits']" },
+  { "wait": { "selector": ".license-card" } },
+  { "screenshot": "04-open-movies-credits.png" }
+]

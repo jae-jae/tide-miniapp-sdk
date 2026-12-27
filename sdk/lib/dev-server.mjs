@@ -1,0 +1,997 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { EmbedResolver } from './embed-resolver.mjs';
+import {
+  ChallengeCoordinator,
+  executeTideFetch,
+  IPHONE_SAFARI_UA,
+  TideFetchError,
+  validateFetchUrlPolicy,
+} from './fetch-proxy.mjs';
+import { isHlsPlaylist, rewriteHlsPlaylist } from './hls.mjs';
+import { ProfileSession } from './profile.mjs';
+import { classifyArchivePath } from './zip.mjs';
+import { I18N_FILE, checkI18n, isLanguageTag, localizeManifest, textsFor } from './i18n.mjs';
+
+export const APP_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+const SIMULATOR_CSS = `*, *::before, *::after {
+  scrollbar-width: none !important;
+}
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+`;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.mp4': 'video/mp4',
+  '.m3u8': 'application/vnd.apple.mpegurl; charset=utf-8',
+  '.ts': 'video/mp2t',
+};
+
+const DEFAULT_MEDIA_UA = IPHONE_SAFARI_UA;
+const CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const CACHE_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+
+function readJsonBody(req, limitBytes = 32 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', chunk => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        req.destroy();
+        reject(new Error('Body too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function injectRuntimeScripts(html) {
+  const tags =
+    '<link rel="stylesheet" href="/__tide_runtime__/simulator.css">' +
+    '<script src="/__tide_runtime__/bootstrap.js"></script>' +
+    '<script src="/__tide_runtime__/miniapp-api.js"></script>';
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, m => m + tags);
+  }
+  if (/<html\b[^>]*>/i.test(html)) {
+    return html.replace(/<html\b[^>]*>/i, m => m + tags);
+  }
+  if (/<!doctype\b[^>]*>/i.test(html)) {
+    return html.replace(/<!doctype\b[^>]*>/i, m => m + tags);
+  }
+  return tags + html;
+}
+
+function rewriteColorSchemeMedia(css, dark) {
+  return css.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi, (_, mode) => {
+    const matches = mode.toLowerCase() === 'dark' ? dark : !dark;
+    return matches ? '@media all' : '@media not all';
+  });
+}
+
+/** A desktop browser reports no safe area. The phone frame has a home indicator, 34 points high as on an iPhone. */
+function rewriteSafeArea(css) {
+  return css.replace(/env\(\s*safe-area-inset-bottom\s*(?:,[^()]*)?\)/gi, '34px');
+}
+
+function resolveRepoMiniAppApiPath() {
+  // The packaged SDK carries its own copy; in the Tide repository the app's file is the only one.
+  const packaged = path.resolve(import.meta.dirname, '../api/MiniAppAPI.js');
+  return fs.existsSync(packaged) ? packaged : path.resolve(import.meta.dirname, '../../../Tide/Resources/MiniAppAPI.js');
+}
+
+function resolveUiDir() {
+  return path.resolve(import.meta.dirname, '../ui');
+}
+
+export async function startSimulatorServer({
+  dir,
+  port = 0,
+  dark = false,
+  lang = undefined,
+  watchFiles = true,
+  devMode = watchFiles,
+  headless = false,
+  profileDir = undefined,
+  testOriginMap = null,
+} = {}) {
+  const appDir = path.resolve(dir);
+  const manifestPath = path.join(appDir, 'tideapp.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Missing tideapp.json in ${appDir}`);
+  }
+
+  if (lang !== undefined && !isLanguageTag(lang)) throw new Error(`"${lang}" is not a language tag such as zh-Hans or en`);
+
+  const rawManifest = () => JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  /** What is wrong with i18n.json goes into the log, as the phone would refuse the package. */
+  const readI18n = () => {
+    const file = path.join(appDir, I18N_FILE);
+    if (!fs.existsSync(file)) return null;
+    const { i18n: read, errors } = checkI18n(fs.readFileSync(file));
+    for (const error of errors) addLog('error', error.message);
+    return read;
+  };
+  let simDark = Boolean(dark);
+  const apiToken = crypto.randomBytes(32).toString('hex');
+  const bootstrapToken = crypto.randomBytes(24).toString('hex');
+
+  const miniAppApiBytes = fs.readFileSync(resolveRepoMiniAppApiPath());
+  const uiDir = resolveUiDir();
+  const bootstrapTemplate = fs.readFileSync(path.join(uiDir, 'bootstrap.js'), 'utf8');
+  const shellHtmlTemplate = fs.readFileSync(path.join(uiDir, 'shell.html'), 'utf8');
+  const shellCssBytes = fs.readFileSync(path.join(uiDir, 'shell.css'));
+  const shellJsBytes = fs.readFileSync(path.join(uiDir, 'shell.js'));
+
+  const logs = [];
+  const calls = [];
+  const playerEvents = [];
+  /** Requests the player made for video, without the query (addresses are often signed). The last 100. */
+  const media = [];
+  const sseClients = new Set();
+  const mediaSources = new Map();
+  let mediaSeq = 0;
+
+  const cacheEntries = new Map();
+  let totalCacheBytes = 0;
+  const profileSession = new ProfileSession({ profileDir, testOriginMap });
+  const challengeCoordinator = new ChallengeCoordinator();
+  let activeLogin = null;
+  let loginOpen = false;
+
+  const embedResolver = new EmbedResolver();
+
+  let i18n = readI18n();
+  let locale = lang ?? i18n?.default ?? 'en';
+  let manifest = localizeManifest(rawManifest(), i18n, locale);
+  /** The languages to choose from: the ones of the mini app and the ones Tide has. */
+  const languages = () => ({ locale, all: [...new Set([...Object.keys(i18n?.strings ?? {}), 'zh-Hans', 'en', locale])] });
+
+  function addLog(level, message, category = 'page') {
+    const entry = {
+      at: new Date().toISOString(),
+      level,
+      category,
+      message: String(message).slice(0, 4000),
+    };
+    logs.push(entry);
+    if (logs.length > 200) logs.shift();
+    broadcastSse('log', entry);
+  }
+
+  function addMedia(url, startedAt, status, message) {
+    const at = new URL(url);
+    media.push({ at: new Date(startedAt).toISOString(), url: at.origin + at.pathname, status, durationMs: Date.now() - startedAt, ...(message ? { message } : {}) });
+    if (media.length > 100) media.shift();
+  }
+
+  function addCall(entry) {
+    calls.push(entry);
+    if (calls.length > 200) calls.shift();
+    broadcastSse('call', entry);
+  }
+
+  function broadcastSse(event, data) {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of sseClients) {
+      try {
+        res.write(payload);
+      } catch {
+        sseClients.delete(res);
+      }
+    }
+  }
+
+  function registerMediaSource({ url, referer = '', userAgent = '', cookies = [] }) {
+    const sid = String(++mediaSeq);
+    mediaSources.set(sid, { url, referer, userAgent, cookies, createdAt: Date.now() });
+    const isHls = isHlsPlaylist(url);
+    return {
+      sid,
+      url,
+      isHls,
+      proxyUrl: `/proxy/media?token=${encodeURIComponent(apiToken)}&sid=${encodeURIComponent(sid)}&url=${encodeURIComponent(url)}`,
+    };
+  }
+
+  let appOrigin = '';
+  let shellOrigin = '';
+  let appPort = 0;
+  let shellPort = 0;
+
+  // 1. App Origin Server (isolated port, exact SPEC CSP & headers)
+  const appServer = http.createServer((req, res) => {
+    const expectedHost = `127.0.0.1:${appPort}`;
+    if (req.headers.host !== expectedHost) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: invalid Host header');
+      return;
+    }
+
+    const reqUrl = new URL(req.url, appOrigin);
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    if (reqUrl.pathname === '/__tide_runtime__/simulator.css') {
+      res.writeHead(200, {
+        'Content-Type': 'text/css; charset=utf-8',
+        'Content-Security-Policy': APP_CSP,
+        'Cache-Control': 'no-store',
+      });
+      res.end(req.method === 'HEAD' ? undefined : SIMULATOR_CSS);
+      return;
+    }
+
+    if (reqUrl.pathname === '/__tide_runtime__/bootstrap.js') {
+      const code = bootstrapTemplate
+        .replace('__SHELL_ORIGIN__', JSON.stringify(shellOrigin))
+        .replace('__BOOTSTRAP_TOKEN__', JSON.stringify(bootstrapToken))
+        .replace('__DEV_MODE__', JSON.stringify(Boolean(devMode)))
+        .replace('__INITIAL_DARK__', JSON.stringify(Boolean(simDark)))
+        .replace('__LOCALE__', () => JSON.stringify(locale))
+        .replace('__STRINGS__', () => JSON.stringify(textsFor(i18n, locale)));
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Security-Policy': APP_CSP,
+        'Cache-Control': 'no-store',
+      });
+      res.end(req.method === 'HEAD' ? undefined : code);
+      return;
+    }
+
+    if (reqUrl.pathname === '/__tide_runtime__/miniapp-api.js') {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Security-Policy': APP_CSP,
+        'Cache-Control': 'no-store',
+      });
+      res.end(req.method === 'HEAD' ? undefined : miniAppApiBytes);
+      return;
+    }
+
+    let relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
+    if (!relPath) relPath = manifest.entry || 'index.html';
+
+    let classified;
+    try {
+      classified = classifyArchivePath(relPath);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.end('Not Found');
+      addLog('error', `404 (invalid path): /${relPath}`);
+      return;
+    }
+    if (classified.ignored) {
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.end('Not Found');
+      return;
+    }
+
+    const absFile = path.resolve(appDir, classified.path);
+    if (!absFile.startsWith(appDir + path.sep) || !fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.end('Not Found');
+      addLog('error', `404: /${classified.path}`);
+      return;
+    }
+
+    const ext = path.posix.extname(classified.path).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    let body = fs.readFileSync(absFile);
+    if (ext === '.html' || ext === '.htm') {
+      let html = injectRuntimeScripts(body.toString('utf8'));
+      html = rewriteSafeArea(html);
+      if (devMode) {
+        html = html.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, css) =>
+          m.replace(css, rewriteColorSchemeMedia(css, simDark))
+        );
+      }
+      body = Buffer.from(html, 'utf8');
+    } else if (ext === '.css') {
+      const css = rewriteSafeArea(body.toString('utf8'));
+      body = Buffer.from(devMode ? rewriteColorSchemeMedia(css, simDark) : css, 'utf8');
+    }
+
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': String(body.length),
+      'Content-Security-Policy': APP_CSP,
+      'Cache-Control': 'no-store',
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
+  });
+
+  // 2. Shell & Control Server (isolated port, strict Host & token checks)
+  const shellServer = http.createServer(async (req, res) => {
+    const expectedHost = `127.0.0.1:${shellPort}`;
+    if (req.headers.host !== expectedHost) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: invalid Host header');
+      return;
+    }
+
+    // Block cross-site requests from other websites
+    const secFetchSite = req.headers['sec-fetch-site'];
+    if (secFetchSite === 'cross-site') {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: cross-site request blocked');
+      return;
+    }
+    if (req.headers.origin && req.headers.origin !== shellOrigin) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: cross-origin request blocked');
+      return;
+    }
+
+    const reqUrl = new URL(req.url, shellOrigin);
+
+    if (req.method === 'GET' && reqUrl.pathname === '/') {
+      const simConfig = {
+        appOrigin,
+        shellOrigin,
+        apiToken,
+        bootstrapToken,
+        dark: simDark,
+        devMode: Boolean(devMode),
+        manifest,
+        languages: languages(),
+      };
+      const html = shellHtmlTemplate.replace(
+        '__SIM_CONFIG_JSON__',
+        () => JSON.stringify(simConfig).replace(/</g, '\\u003c')
+      );
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "frame-ancestors 'none'",
+        'Cache-Control': 'no-store',
+      });
+      res.end(html);
+      return;
+    }
+
+    if (req.method === 'GET' && reqUrl.pathname === '/favicon.ico') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (req.method === 'GET' && reqUrl.pathname === '/shell.css') {
+      res.writeHead(200, {
+        'Content-Type': 'text/css; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'Cache-Control': 'no-store',
+      });
+      res.end(shellCssBytes);
+      return;
+    }
+
+    if (req.method === 'GET' && reqUrl.pathname === '/shell.js') {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'Cache-Control': 'no-store',
+      });
+      res.end(shellJsBytes);
+      return;
+    }
+
+    // All API & Proxy endpoints require the random per-run token
+    const providedToken = req.headers['x-tide-token'] || reqUrl.searchParams.get('token');
+    if (
+      !providedToken ||
+      providedToken.length !== apiToken.length ||
+      !crypto.timingSafeEqual(Buffer.from(providedToken), Buffer.from(apiToken))
+    ) {
+      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, code: 'denied', message: 'Missing or invalid simulator token' }));
+      return;
+    }
+
+    if (req.method === 'GET' && reqUrl.pathname === '/api/state') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ manifest, calls, logs, playerEvents, media }));
+      return;
+    }
+
+    if (req.method === 'GET' && reqUrl.pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+      });
+      res.write(': connected\n\n');
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/call') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'bad_request', message: 'Invalid JSON body' }));
+        return;
+      }
+
+      const { op, data = {} } = body;
+      const startedAt = Date.now();
+      let reply;
+
+      if (op === 'log') {
+        addLog(data.level || 'error', data.message || '');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, value: true }));
+        return;
+      }
+
+      if (op === 'fetch') {
+        try {
+          const val = await executeTideFetch(data, manifest, {
+            cookieJar: profileSession,
+            challengeCoordinator,
+            headless,
+            appDir,
+            testOriginMap,
+            openChallenge: headless
+              ? null
+              : ({ url }) => {
+                  addLog('info', `Site verification opened for ${url}`, 'call');
+                  return profileSession.openChallengeWindow({ url });
+                },
+          });
+          reply = { ok: true, value: val };
+          addCall({
+            at: new Date().toISOString(),
+            op,
+            summary: `${(data.method || 'GET').toUpperCase()} ${data.url} → ${val.status}`,
+            durationMs: Date.now() - startedAt,
+            ok: true,
+          });
+        } catch (err) {
+          const code = err instanceof TideFetchError ? err.code : 'internal';
+          reply = { ok: false, code, message: err.message };
+          addCall({
+            at: new Date().toISOString(),
+            op,
+            summary: `${(data.method || 'GET').toUpperCase()} ${data.url || ''}`,
+            durationMs: Date.now() - startedAt,
+            ok: false,
+            code,
+            message: err.message,
+          });
+          addLog('warn', `tide.fetch rejected [${code}]: ${err.message}`, 'call');
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(reply));
+        return;
+      }
+
+      if (op === 'login') {
+        const caps = Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+        if (!caps.includes('login')) {
+          reply = { ok: false, code: 'denied', message: 'Capability "login" is not declared in tideapp.json.' };
+          addCall({ at: new Date().toISOString(), op, summary: 'missing login capability', durationMs: 0, ok: false, code: 'denied' });
+          addLog('warn', 'tide.login rejected [denied]: capability "login" not declared.', 'call');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(reply));
+          return;
+        }
+        const hosts = Array.isArray(manifest.hosts) ? manifest.hosts : [];
+        let parsedUrl;
+        let untilUrl = null;
+        try {
+          try {
+            parsedUrl = new URL(data?.url);
+          } catch {
+            throw new TideFetchError('bad_request', `Invalid URL: ${String(data?.url)}`);
+          }
+          validateFetchUrlPolicy(parsedUrl, hosts);
+          if (data?.until !== undefined && data?.until !== null) {
+            try {
+              untilUrl = new URL(data.until);
+            } catch {
+              throw new TideFetchError('bad_request', `Invalid until URL: ${String(data.until)}`);
+            }
+            validateFetchUrlPolicy(untilUrl, hosts);
+          }
+        } catch (err) {
+          const code = err instanceof TideFetchError ? err.code : 'bad_request';
+          reply = { ok: false, code, message: err.message };
+          addCall({ at: new Date().toISOString(), op, summary: String(data?.url || ''), durationMs: 0, ok: false, code, message: err.message });
+          addLog('warn', `tide.login rejected [${code}]: ${err.message}`, 'call');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(reply));
+          return;
+        }
+
+        if (headless) {
+          const hint = `tide.login skipped in headless run; run: tideapp login "${appDir}" "${parsedUrl.href}"`;
+          addCall({ at: new Date().toISOString(), op, summary: hint, durationMs: 0, ok: true });
+          addLog('warn', hint, 'call');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, value: false }));
+          return;
+        }
+
+        if (loginOpen || challengeCoordinator.active) {
+          reply = { ok: false, code: 'limit', message: 'A login or verification window is already open.' };
+          addCall({ at: new Date().toISOString(), op, summary: parsedUrl.href, durationMs: 0, ok: false, code: 'limit' });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(reply));
+          return;
+        }
+
+        loginOpen = true;
+        try {
+          activeLogin = await profileSession.startLoginWindow({
+            url: parsedUrl.href,
+            until: untilUrl?.href ?? null,
+          });
+          broadcastSse('login-state', { active: true, url: parsedUrl.href, until: untilUrl?.href ?? null });
+          const loggedIn = await activeLogin.promise;
+          reply = { ok: true, value: loggedIn };
+          addCall({
+            at: new Date().toISOString(),
+            op,
+            summary: `${parsedUrl.href} → ${loggedIn}`,
+            durationMs: Date.now() - startedAt,
+            ok: true,
+          });
+        } catch (err) {
+          reply = { ok: false, code: 'internal', message: err.message || String(err) };
+          addCall({ at: new Date().toISOString(), op, summary: parsedUrl.href, durationMs: Date.now() - startedAt, ok: false, code: 'internal', message: reply.message });
+          addLog('warn', `tide.login failed: ${reply.message}`, 'call');
+        } finally {
+          activeLogin = null;
+          loginOpen = false;
+          broadcastSse('login-state', { active: false });
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(reply));
+        return;
+      }
+
+      if (op === 'cache.get' || op === 'cache.set' || op === 'cache.delete' || op === 'cache.clear') {
+        if (op === 'cache.clear') {
+          cacheEntries.clear();
+          totalCacheBytes = 0;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, value: true }));
+          return;
+        }
+        const key = data?.key;
+        if (typeof key !== 'string' || key.length < 1 || key.length > 200) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, code: 'bad_request', message: 'A cache key is a string of 1 to 200 characters.' }));
+          return;
+        }
+        if (op === 'cache.get') {
+          const hit = cacheEntries.get(key);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, value: hit ? { text: hit.text, savedAt: hit.savedAt } : null }));
+          return;
+        }
+        if (op === 'cache.delete') {
+          const old = cacheEntries.get(key);
+          if (old) {
+            totalCacheBytes -= old.bytes;
+            cacheEntries.delete(key);
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, value: true }));
+          return;
+        }
+        // cache.set
+        const text = data?.text;
+        if (typeof text !== 'string') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, code: 'bad_request', message: 'cache.set requires a text string.' }));
+          return;
+        }
+        const bytes = Buffer.byteLength(text, 'utf8');
+        if (bytes > CACHE_MAX_ENTRY_BYTES) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, code: 'too_large', message: `Cache value (${bytes} bytes) exceeds 2 MB limit.` }));
+          return;
+        }
+        const old = cacheEntries.get(key);
+        if (old) {
+          totalCacheBytes -= old.bytes;
+          cacheEntries.delete(key);
+        }
+        cacheEntries.set(key, { text, savedAt: Date.now(), bytes });
+        totalCacheBytes += bytes;
+        while (totalCacheBytes > CACHE_MAX_TOTAL_BYTES && cacheEntries.size > 1) {
+          const oldestKey = cacheEntries.keys().next().value;
+          const oldestVal = cacheEntries.get(oldestKey);
+          cacheEntries.delete(oldestKey);
+          totalCacheBytes -= oldestVal.bytes;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, value: true }));
+        return;
+      }
+
+      if (op === 'openURL') {
+        try {
+          const parsed = new URL(data.url);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error('openURL only supports http/https URLs');
+          }
+          reply = { ok: true, value: true };
+          addCall({ at: new Date().toISOString(), op, summary: parsed.href, durationMs: 0, ok: true });
+        } catch (err) {
+          reply = { ok: false, code: 'bad_request', message: err.message };
+          addCall({ at: new Date().toISOString(), op, summary: String(data?.url || ''), durationMs: 0, ok: false, code: 'bad_request' });
+          addLog('warn', `tide.openURL rejected [bad_request]: ${err.message}`, 'call');
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(reply));
+        return;
+      }
+
+      if (op === 'player.open' || op === 'player.go' || op === 'player.close') {
+        const caps = Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+        if (!caps.includes('player')) {
+          reply = { ok: false, code: 'denied', message: 'Capability "player" is not declared in tideapp.json.' };
+          addCall({ at: new Date().toISOString(), op, summary: 'missing player capability', durationMs: 0, ok: false, code: 'denied' });
+          addLog('warn', `${op} rejected [denied]: capability "player" not declared.`, 'call');
+        } else {
+          reply = { ok: true, value: true };
+          const summary =
+            op === 'player.open'
+              ? `${data.title || ''} (${data.titles?.length ?? 0} eps, start #${(data.index ?? 0) + 1})`
+              : op === 'player.go'
+                ? `episode #${(data.index ?? 0) + 1}`
+                : 'close';
+          addCall({ at: new Date().toISOString(), op, summary, durationMs: 0, ok: true });
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(reply));
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, code: 'bad_request', message: `Unknown op: ${op}` }));
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/resolve-embed') {
+      try {
+        const { embed, referer } = await readJsonBody(req);
+        const found = await embedResolver.resolve(embed, referer);
+        const reg = registerMediaSource(found);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, ...reg, resolveMs: found.resolveMs, cached: found.cached }));
+      } catch (err) {
+        addLog('error', `Embed resolution failed: ${err.message}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'network', message: err.message }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/register-media') {
+      try {
+        const { url, referer = '' } = await readJsonBody(req);
+        const reg = registerMediaSource({ url, referer });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, ...reg }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, message: err.message }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/cache/clear') {
+      cacheEntries.clear();
+      totalCacheBytes = 0;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/login/resolve') {
+      try {
+        const body = await readJsonBody(req);
+        if (activeLogin) {
+          if (body?.action === 'complete') activeLogin.complete();
+          else activeLogin.cancel();
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/theme') {
+      try {
+        const body = await readJsonBody(req);
+        simDark = Boolean(body?.dark);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, dark: simDark }));
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/language') {
+      const wanted = await readJsonBody(req).then(body => body?.locale, () => null);
+      const ok = isLanguageTag(wanted);
+      if (ok) {
+        // Tide starts again when its language changes, so the mini app does too.
+        locale = wanted;
+        manifest = localizeManifest(rawManifest(), i18n, locale);
+        broadcastSse('manifest', manifest);
+        broadcastSse('languages', languages());
+        broadcastSse('reload', { at: Date.now(), language: locale });
+      }
+      res.writeHead(ok ? 200 : 400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok, locale }));
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/player-event') {
+      try {
+        const evt = await readJsonBody(req);
+        playerEvents.push({ at: new Date().toISOString(), ...evt });
+        if (playerEvents.length > 500) playerEvents.shift();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false }));
+      }
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && reqUrl.pathname === '/proxy/media') {
+      const sid = reqUrl.searchParams.get('sid') || '';
+      const targetRaw = reqUrl.searchParams.get('url') || '';
+      const srcMeta = mediaSources.get(sid);
+      if (!srcMeta) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Unknown media source');
+        return;
+      }
+      let targetUrl;
+      try {
+        targetUrl = new URL(targetRaw);
+        if (targetUrl.protocol !== 'https:' && targetUrl.protocol !== 'http:') {
+          throw new Error('Bad protocol');
+        }
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end('Invalid media URL');
+        return;
+      }
+
+      const upstreamHeaders = {
+        'User-Agent': srcMeta.userAgent || DEFAULT_MEDIA_UA,
+      };
+      if (srcMeta.referer) upstreamHeaders.Referer = srcMeta.referer;
+      if (req.headers.range) upstreamHeaders.Range = req.headers.range;
+      if (Array.isArray(srcMeta.cookies) && srcMeta.cookies.length > 0) {
+        const cookiePairs = srcMeta.cookies
+          .filter(c => targetUrl.hostname === c.domain.replace(/^\./, '') || targetUrl.hostname.endsWith('.' + c.domain.replace(/^\./, '')))
+          .map(c => `${c.name}=${c.value}`);
+        if (cookiePairs.length > 0) upstreamHeaders.Cookie = cookiePairs.join('; ');
+      }
+
+      const ac = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      req.on('close', onClose);
+      res.on('close', onClose);
+
+      const startedAt = Date.now();
+      try {
+        const load = () => fetch(targetUrl.href, {
+          method: req.method,
+          headers: upstreamHeaders,
+          redirect: 'follow',
+          signal: ac.signal,
+        });
+        // A connection that could not be made gets a second try, as in a real player.
+        const upstream = await load().catch(err => {
+          if (ac.signal.aborted) throw err;
+          return load();
+        });
+        const ct = upstream.headers.get('content-type') || '';
+        const finalUrl = upstream.url || targetUrl.href;
+        addMedia(targetUrl.href, startedAt, upstream.status);
+
+        if (req.method === 'GET' && isHlsPlaylist(finalUrl, ct)) {
+          const text = await upstream.text();
+          const rewritten = rewriteHlsPlaylist(
+            text,
+            finalUrl,
+            abs => `/proxy/media?token=${encodeURIComponent(apiToken)}&sid=${encodeURIComponent(sid)}&url=${encodeURIComponent(abs)}`
+          );
+          const buf = Buffer.from(rewritten, 'utf8');
+          res.writeHead(upstream.status, {
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Content-Length': String(buf.length),
+            'Cache-Control': 'no-store',
+          });
+          res.end(buf);
+          return;
+        }
+
+        const outHeaders = { 'Cache-Control': 'no-store' };
+        for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+          const v = upstream.headers.get(h);
+          if (v) outHeaders[h] = v;
+        }
+        res.writeHead(upstream.status, outHeaders);
+        if (req.method === 'HEAD' || !upstream.body) {
+          res.end();
+          return;
+        }
+        const stream = Readable.fromWeb(upstream.body);
+        stream.on('error', () => {
+          if (!res.writableEnded) res.destroy();
+        });
+        stream.pipe(res);
+      } catch (err) {
+        if (ac.signal.aborted || err?.name === 'AbortError') return;
+        addMedia(targetUrl.href, startedAt, 0, err.cause?.message || err.message);
+        if (!res.headersSent) {
+          res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(`Media proxy error: ${err.message}`);
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      }
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not Found');
+  });
+
+  await new Promise((resolve, reject) => {
+    appServer.once('error', reject);
+    appServer.listen(0, '127.0.0.1', () => {
+      appPort = appServer.address().port;
+      appOrigin = `http://127.0.0.1:${appPort}`;
+      resolve();
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    shellServer.once('error', reject);
+    shellServer.listen(port, '127.0.0.1', () => {
+      shellPort = shellServer.address().port;
+      shellOrigin = `http://127.0.0.1:${shellPort}`;
+      resolve();
+    });
+  });
+
+  // Watch files for live reload
+  let watcher = null;
+  let reloadTimer = null;
+  if (watchFiles) {
+    try {
+      watcher = fs.watch(appDir, { recursive: true }, (_event, filename) => {
+        if (filename && filename.split(path.sep).some(seg => seg.startsWith('.'))) return;
+        clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          try {
+            if (fs.existsSync(manifestPath)) {
+              i18n = readI18n();
+              manifest = localizeManifest(rawManifest(), i18n, locale);
+              broadcastSse('manifest', manifest);
+              broadcastSse('languages', languages());
+            }
+          } catch (err) {
+            addLog('error', `Invalid tideapp.json after edit: ${err.message}`);
+          }
+          broadcastSse('reload', { at: Date.now(), file: filename || '' });
+        }, 120);
+      });
+    } catch {
+      // recursive watch fallback not needed on unsupported FS
+    }
+  }
+
+  return {
+    appOrigin,
+    shellOrigin,
+    apiToken,
+    registerMediaSource,
+    getState: () => ({ manifest, locale, calls: [...calls], logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
+    async close() {
+      clearTimeout(reloadTimer);
+      try { watcher?.close(); } catch {}
+      for (const s of sseClients) {
+        try { s.end(); } catch {}
+      }
+      sseClients.clear();
+      await embedResolver.dispose();
+      if (activeLogin) activeLogin.cancel();
+      await profileSession.close().catch(() => {});
+      await Promise.all([
+        new Promise(r => appServer.close(() => r())),
+        new Promise(r => shellServer.close(() => r())),
+      ]);
+    },
+  };
+}
+
+function openBrowserUrl(url) {
+  if (process.platform === 'darwin') {
+    execFile('open', [url], () => {});
+  } else if (process.platform === 'win32') {
+    execFile('cmd', ['/c', 'start', '', url], () => {});
+  } else {
+    execFile('xdg-open', [url], () => {});
+  }
+}
+
+export async function startDevCommand({ dir, port = 0, dark = false, lang = undefined, open = false }) {
+  const srv = await startSimulatorServer({ dir, port, dark, lang, watchFiles: true });
+  console.log(`Tide Mini App Simulator`);
+  console.log(`  Shell UI:   ${srv.shellOrigin}/`);
+  console.log(`  App Origin: ${srv.appOrigin}/`);
+  console.log(`Press Ctrl+C to stop.`);
+
+  if (open) {
+    openBrowserUrl(`${srv.shellOrigin}/`);
+  }
+
+  const shutdown = async () => {
+    await srv.close();
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}

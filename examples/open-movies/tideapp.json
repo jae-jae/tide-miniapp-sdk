@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "community.blender.openmovies",
+  "name": "$name",
+  "version": "1.2.0",
+  "description": "$about",
+  "author": "Tide",
+  "icon": "icon.png",
+  "entry": "index.html",
+  "hosts": [],
+  "capabilities": [
+    "player"
+  ],
+  "background": {
+    "light": "#f6f7fa",
+    "dark": "#0d0f14"
+  }
+}

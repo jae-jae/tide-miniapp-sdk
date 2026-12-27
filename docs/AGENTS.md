@@ -1,0 +1,213 @@
+# Tide Mini Apps — Developer Guide for AI Agents
+
+A Tide mini app is a packaged static website (`.tideapp` ZIP) running inside Tide's iOS 26 WebKit container. It has no backend of its own; it uses the injected global `tide` API to fetch declared HTTPS sites without CORS and play media in Tide's native enhanced player.
+
+All commands below assume the working directory is the mini app bundle folder containing `SPEC.md`, `docs/`, `template/`, `examples/`, and `sdk/`. Read `SPEC.md` for the full contract and `template/` for a clean starting point.
+
+## 1. Workflow
+
+1. **Inspect the target site**: Fetch or open the site's main pages (home, list/category, search, detail, play/media) and record the exact URL patterns and DOM selectors or JSON endpoints. Verify media/API URLs respond cleanly.
+2. **Start from the template** with the SDK:
+   ```bash
+   node sdk/bin/tideapp.mjs new my-app --id community.example.app --name "应用名称"
+   ```
+3. **Write `tideapp.json`**: Set `format: 1`, `id` (3–100 chars `a-z 0-9 . -` with at least one `.`), `name` (1–30 chars), `version` (`x.y.z`), `entry` (default `index.html`), `hosts` (domain names only—no scheme, path, port, `*`, or IP; max 20; `example.com` covers subdomains), `capabilities` (`"player"` if using `tide.player`, `"login"` if using `tide.login` or site login cookies), `icon` (square PNG 180–1024 px), and `background` (`light` and `dark` hex). Keep unpacked package under 32 MB / 500 files (8 MB max per file).
+4. **Put every text in `i18n.json`**: UI copy, error messages, and the app's name and description, which `tideapp.json` refers to as `"$name"` and `"$about"`. Read them with `tide.t('key')`. Make the user's language the `default` (for example `zh-Hans` for Chinese users) and add the languages the user asks for; one language is fine. What the site itself sends stays as it is.
+5. **Build in layers**: Put all site URLs, mirrors, and DOM/JSON parsing into `site.js`. Keep UI, navigation stack, storage, and player orchestration in `app.js`, styles in `app.css`, markup in `index.html`.
+6. **Run & visually inspect**:
+   ```bash
+   node sdk/bin/tideapp.mjs dev my-app --open                  # interactive preview (--port N, --dark)
+   node sdk/bin/tideapp.mjs login my-app https://site.example/login   # open visible Chrome once for login or site check
+   node sdk/bin/tideapp.mjs run my-app --steps my-app/steps.json --out /tmp/out [--dark] [--lang zh-Hans]
+   ```
+   Look at every screenshot in the output folder (light and dark, and every language). Fix layout overlap, clipping, missing states, or contrast issues.
+   If a site needs a login or human verification (`cf-mitigated: challenge`) during development, `tideapp run` (headless) cannot open a window and will fail with `verification` (or `tide.login` will return `false`). Ask the user to run `node sdk/bin/tideapp.mjs login my-app <url>` in a visible Chrome window once; the SDK keeps the cookies in `~/.tideapp/chrome` (`TIDEAPP_PROFILE` overrides it) so subsequent `run` and `dev` sessions reuse them.
+7. **Validate & package**:
+   ```bash
+   node sdk/bin/tideapp.mjs check my-app [--json]
+   node sdk/bin/tideapp.mjs pack my-app -o my-app.tideapp
+   ```
+   `pack` leaves out `AGENTS.md`, `CLAUDE.md`, `README.md` and `steps.json` at the top of the folder.
+8. **Try it on the phone** when the user gives you a dev mode address (`http://192.168.…:8787/…`; they turn it on in Tide: `更多 → 小程序 → 开发模式` → `复制给 AI`):
+   ```bash
+   node sdk/bin/tideapp.mjs push my-app --to <address> [--log 10]   # check, pack, install, open, print its log for a few seconds
+   node sdk/bin/tideapp.mjs push my-app --to <address> --watch      # again after every change, until stopped: run it in the background
+   node sdk/bin/tideapp.mjs shot --to <address> -o phone.png        # what the phone shows
+   ```
+   The first push (and one that asks for more sites or capabilities) waits up to 100 seconds for the user to agree on the phone: tell them before you run it. The log has all `console` output, uncaught errors and failed `tide.*` calls. Get everything right in the simulator first; the phone shows what only WebKit does. Dev mode works while Tide is open on the phone. Keep the address out of files and commits.
+9. **Hand off**: Tell the user the `.tideapp` file path and how to import it on iPhone/iPad (`更多 → 小程序 → 从文件导入`, or share/open the file in Tide).
+10. **Several mini apps, or automatic updates**: build a subscription, which the user adds once with a link (`更多 → 小程序 → 添加订阅链接`):
+   ```bash
+   node sdk/bin/tideapp.mjs feed app-one app-two --name "我的小程序" -o site
+   ```
+   It writes one versioned package per app and `apps.json`; the whole folder goes to any https host (plain http works on a trusted home network, for example `python3 -m http.server` in that folder; Tide warns once when adding it, and updates it like an https one), and the link is the address of `apps.json`. Name every app each time you run it, raise `version` in `tideapp.json` for every change, and keep `id` the same. Upload only where the user asked you to: anyone with the link can download the files. The format is in `SPEC.md`, "Subscription".
+
+### `steps.json` format for `tideapp run`
+Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in headless Chrome:
+- `tap`: `{ "tap": ".card" }` or `{ "tap": { "text": "收藏" } }`
+- `type`: `{ "type": { "selector": "input[type=search]", "text": "安全区" } }` or `{ "type": "安全区", "selector": "input[type=search]" }`
+- `press`: `{ "press": "Enter" }`
+- `scroll`: `{ "scroll": { "selector": ".page", "y": 400 } }`
+- A loading skeleton must not match the selector a step waits for, or the screenshot shows the skeleton. The template marks skeletons with `ghost`: wait for `.card:not(.ghost)`.
+- `wait`: `{ "wait": 500 }`, `{ "wait": ".detail" }`, `{ "wait": { "selector": ".detail" } }`, or `{ "wait": { "player": "playing" } }`
+- `screenshot`: `{ "screenshot": "01-home.png" }`
+- `eval`: `{ "eval": "localStorage.getItem('saved')" }`
+- `expect`: `{ "expect": { "selector": ".card", "countMin": 1 } }`, `{ "expect": { "text": "已收藏" } }`, or `{ "expect": "window.ready === true" }` (retried for 5 s)
+- `player`: `{ "player": "next" }` (`play`, `next`, `close`, `mute`)
+- `resume`: `{ "resume": { "away": 600000 } }` (fires `tide.app.onresume` with `away` in milliseconds)
+
+`report.json` in the output folder lists the steps with their durations, `tide` calls, player events, the player's requests for video (`media`: status and time) and errors. Look there first when a video does not start.
+
+## 2. `tide` API Reference
+
+Every method returns a `Promise` and rejects with `Error` having `.code`: `bad_request`, `denied`, `verification`, `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
+
+```js
+// Runtime info (do not branch logic on platform except for diagnostics)
+tide.version;  // 3
+tide.platform; // 'ios' | 'simulator'
+
+// Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
+const res = await tide.fetch('https://api.example.com/items?p=1', {
+  method: 'GET', // GET, POST, HEAD, PUT, PATCH, DELETE
+  headers: { 'accept': 'application/json' }, // only accept, accept-language, content-type, cache-control, if-modified-since, if-none-match, x-requested-with
+  timeout: 15000, // ms, default 45000, max 120000
+  // credentials: 'include', // with "login" capability: 'include' (default) or 'omit'
+  // responseType: 'base64', // returns res.base64 instead of res.text
+});
+// 404/500 resolve normally! Always check status:
+if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+const data = JSON.parse(res.text); // res.headers has lower-case keys (set-cookie is stripped)
+
+// Open an external http(s) page in a normal browser tab (leaves the mini app)
+await tide.openURL('https://example.com/article');
+```
+
+### `tide.t` and `i18n.json`
+`i18n.json` sits next to `tideapp.json`, with one flat list of texts per language. `default` holds every text and fills the gaps of the others:
+```json
+{
+  "default": "en",
+  "strings": {
+    "en":      { "name": "Reader", "about": "Read anywhere", "count": "{n} articles" },
+    "zh-Hans": { "name": "阅读器", "about": "随时随地阅读", "count": "{n} 篇文章" }
+  }
+}
+```
+```js
+tide.t('count', { n: 12 });  // '12 articles' or '12 篇文章', at once: no await
+tide.locale;                 // 'zh-Hans', 'en', …: new Date().toLocaleDateString(tide.locale)
+document.documentElement.lang = tide.locale;
+```
+- Write keys as literals, `tide.t('error.load')`: `tideapp check` then finds the ones that do not exist. It also lists what is not translated yet.
+- The text is plain: `esc(tide.t('title'))` in HTML. Never join pieces of sentences; use one text with `{placeholders}`.
+- There are no plural rules, groups or lists. For "1 film" and "2 films" use two keys.
+- Compare and store ids, never translated words: a category is `'design'`, its label `tide.t('category.design')`.
+- Do not use `navigator.language`: it may differ from the language Tide is shown in.
+- Look at every language: `tideapp run … --lang zh-Hans` and `--lang en`; `tideapp dev` has a language menu.
+
+### `tide.login` (requires `"capabilities": ["login"]`)
+- **Never ask for passwords or credentials inside the mini app.** Always call `tide.login(url, { until? })` from a button when a site response shows the user is not logged in.
+- **How to check login status:** Ask the site (for example fetch `/me` or parse the page header for a username/account indicator). Never assume `tide.login(...) === true` means the user is logged in—re-fetch the site afterwards and trust only its response.
+- **Verification (`cf-mitigated: challenge`):** Tide automatically shows a verification page to the user when a site challenges a request (except in headless `tideapp run`). If the user closes it (`code === 'verification'`), show a clear message and a **Retry** button.
+- Images loaded via `<img>` carry no cookies; for authenticated images, fetch with `responseType: 'base64'` and render a `data:` URL.
+
+```js
+// Opens the site's login page over the mini app (or visible Chrome in simulator)
+const ok = await tide.login('https://site.example/login', {
+  until: 'https://site.example/me', // optional: auto-closes when arriving here
+});
+if (ok) {
+  const me = await Site.currentUser(); // ask the site again to confirm
+  if (me) renderAccount(me);
+}
+```
+
+### `tide.cache`
+Use `tide.cache` for **disposable fetched data** (home lists, detail pages, search results) so a second visit draws at once and refreshes quietly. Use `localStorage` or IndexedDB for **user state that must not be lost** (bookmarks, settings, watch progress).
+- Limits: 1–200 char key, 2 MB per entry (`too_large`), 20 MB total per mini app (oldest entries evicted first). User or OS may clear it at any time.
+- **Key naming:** Keep keys stable and deterministic (e.g. `feed:${kind}`, `detail:${id}`). With `login`, include the user's id or handle in account-specific keys (e.g. `feed:${userId}:${kind}`) so accounts never see each other's cached pages.
+- **Quiet refresh:** `cache.show` calls `render` with `{ cached: true, savedAt }`, then loads and calls `render` again only if the value changed (or with `{ cached: true, savedAt, error }` if loading failed). Before redrawing on the second call, check that the page is still the one on screen and preserve `scrollTop`.
+
+```js
+await tide.cache.show('home:all', () => Site.list(), (items, info) => {
+  if (!isBrowseOnScreen()) return;
+  if (info.error) { toast(info.error.message); return; }
+  const y = box.scrollTop;
+  drawList(items);
+  box.scrollTop = y;
+}, { fresh: 30_000 });
+```
+
+### `tide.app.onresume`
+Called when the user returns to a mini app kept in memory (up to ~10 minutes). Refresh quietly only if `away` is long enough for content to have changed.
+
+```js
+tide.app.onresume = ({ away }) => {
+  if (away > 3 * 60 * 1000 && isHomeOnScreen()) {
+    loadHome({ quiet: true });
+  }
+};
+```
+
+### `tide.player` (requires `"capabilities": ["player"]`)
+```js
+tide.player.onchange = ({ state, index, position, duration, message }) => {
+  // state: 'loading' | 'playing' | 'paused' | 'ended' | 'failed' | 'closed'
+  // position & duration (seconds) are present except in 'loading' and 'failed'.
+  if (duration > 0 && position > 1) saveProgress(index, position, duration);
+  if (state === 'failed') showToast(message);
+};
+
+await tide.player.open({
+  title: 'Series Title',
+  episodes: [{ title: 'Ep 1' }, { title: 'Ep 2' }],
+  index: 0,
+  position: 0, // resume seconds
+  source: async idx => {
+    // Called on demand and prefetched for next episode. Always return a fresh URL/embed.
+    // Video/embed addresses need not be in hosts; http and https are both allowed.
+    return { url: 'https://cdn.example.com/ep1.mp4', referer: 'https://site.example/watch/1' };
+    // Or for embedded web players (Tide resolves video out of sight):
+    // return { embed: 'https://player.example/?v=1', referer: 'https://site.example/watch/1' };
+  },
+});
+await tide.player.go(1);
+await tide.player.close();
+```
+
+## 3. Phone Screen Design Guide
+
+- **Capsule & safe areas**: Tide renders a floating menu/close capsule in the top-right corner (`--tide-capsule-width`, `--tide-capsule-height` on `<html>`). Add `padding-right: var(--tide-capsule-width, 108px)` on top headers (the width already includes the margin), or keep top-right empty. Set `viewport-fit=cover` in `<meta name="viewport">` and pad fixed bottom bars/scroll views with `env(safe-area-inset-bottom)`. The page already starts below the status bar and shifts below a docked player.
+- **Touch targets**: Every button, chip, tab item, back button, and row must be at least `44px × 44px` (or `min-height: 44px`) with clear spacing.
+- **Light & dark mode**: Declare `<meta name="color-scheme" content="light dark">` and `background: { light, dark }` in `tideapp.json`. Define CSS tokens (`--bg`, `--card`, `--text`, `--dim`, `--line`, `--fill`, `--tint`) and override in `@media (prefers-color-scheme: dark)`. When a screen has a colour of its own at the top, set `<meta name="theme-color">` to it (from script too): the status bar follows.
+- **All four states**: Always implement **loading** (skeleton matching final layout), **empty** (helpful message + action), **error** (human-readable reason + **Retry** button), and **loaded**.
+- **No layout jumps**: Give images/posters a fixed `aspect-ratio`, fade images in when they load (`load` and `error` of an `<img>` do not bubble: with one listener for all, use `document.addEventListener('load', …, true)`), and keep header/bar heights fixed so content does not shift as data arrives.
+- **Touch feedback & reduced motion**: Disable callouts (`-webkit-touch-callout: none; user-select: none` except inputs), add `:active { opacity: .6 }` (or scale) on tappable elements, and disable slide transitions under `@media (prefers-reduced-motion: reduce)`.
+- **Back gesture**: Use `history.pushState({ depth }, '')` when pushing a detail/search page and listen to `popstate` to pop views cleanly. Tide's native left-edge swipe triggers `history.back()`, so pushed pages animate back smoothly and tab scroll positions stay intact.
+
+## 4. Robust Scraping Rules
+
+- **Isolate site logic in `site.js`**: Everything that knows URLs, DOM selectors, or JSON schemas lives in `site.js` so a site redesign only touches one file.
+- **Mirrors**: Keep an ordered mirror array (`[base, ...others]`), promote whichever domain succeeded last, and fail over on error.
+- **Fail loudly on site changes**: If expected selectors return empty or required fields vanish, throw a clear error instead of showing a blank screen.
+- **Sound and long sessions**: For sound made with Web Audio, set `navigator.audioSession.type = 'playback'` before creating the `AudioContext`; it then goes on with the screen locked. Closing the mini app stops it: pause in `tide.app.onresume` so it does not start again by itself. Use `navigator.wakeLock` only while the user follows the screen without touching it (a timer, a breathing guide), and release it afterwards.
+- **Cache & minimize requests**: Use `tide.cache.show` for lists and detail pages so repeat opens draw immediately and refresh quietly in the background (checking that the page is still on screen and restoring `scrollTop`). Keep `localStorage` for user bookmarks, settings, and progress. Never hammer a site with parallel bursts when a single page has the data.
+- **Key progress by stable names**: Save watch/read progress by episode title/id rather than volatile stream URLs or domain names.
+
+## 5. Common Mistakes to Avoid
+
+- **Inline scripts or handlers**: `<script>...</script>` and `onclick="..."` are blocked by CSP. Put all JS in external files and bind events via `addEventListener`.
+- **CDN dependencies**: `script-src 'self'` and `connect-src 'self'` block external JS/CSS/fonts/fetch. Bundle everything locally (plain JS/CSS is fast and small).
+- **Undeclared hosts**: `tide.fetch` rejects any domain (and any redirect target) not listed in `tideapp.json` `hosts`. Declare parent domains (e.g. `example.com` covers `api.example.com`).
+- **Chrome-only APIs**: Simulator runs in Chrome, but the real app runs in **iOS 26 WebKit**. Avoid Chrome-only CSS/JS (e.g. `Navigation` API, WebUSB/WebSerial, `requestVideoFrameCallback` assumptions, non-standard regex edge cases).
+- **`http:` image URLs**: `tide.fetch` requires HTTPS on port 443. For `<img>` tags in web content, Tide allows plain `http:` pictures, though `https:` is preferred when available for reliability and privacy.
+- **Caching signed video URLs**: Never persist `url`/`embed` stream addresses in `localStorage`. Tokens expire; fetch fresh in `source(index)`.
+- **Trusting site HTML**: Never insert scraped HTML directly into `innerHTML`. Always extract text with `.textContent` and escape every interpolated string (`esc(s)` replacing `& < > " '`).
+
+## 6. Hard Limits (Do Not Build)
+
+- **No DRM or paywall circumvention**: Do not bypass login walls, paid subscriptions, Widevine/FairPlay DRM, or geo/access controls.
+- **No cracking signatures or tokens**: Do not reverse-engineer obfuscated crypto keys, anti-bot challenges, or private signing algorithms.
+- **No password collection**: Never prompt for, store, or transmit user account credentials.
+- **No ads or tracking**: No third-party analytics, ad SDKs, telemetry beacons, or hidden requests.

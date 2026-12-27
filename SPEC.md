@@ -1,0 +1,214 @@
+# Tide mini apps — specification, format 1
+
+A mini app is a small website, packed in one file, that runs inside Tide and may use a few things a web page
+cannot: read other sites, and play a list of episodes in Tide's enhanced player. It is written on a computer,
+usually by an AI, tested in the simulator (`sdk/`), then imported into Tide by hand.
+
+This file is the contract. Tide (Swift) and the simulator (Node) both implement it; when they differ, one has a bug.
+Steps for `tideapp run` are described in `docs/AGENTS.md`.
+Both inject the same script, `MiniAppAPI.js`, which defines `tide`.
+
+## Package
+
+`Name.tideapp` is a ZIP. `tideapp.json` is at its top level (one enclosing folder is tolerated).
+
+| Limit | Value |
+|---|---|
+| Whole package, unpacked | 32 MB |
+| One file | 8 MB |
+| Number of files | 500 |
+
+A path that is absolute, contains `..` or `\`, or appears twice makes the package invalid. `__MACOSX/` and names starting with `.` are ignored.
+
+### `tideapp.json`
+
+| Field | | Rule |
+|---|---|---|
+| `format` | required | `1` |
+| `id` | required | 3–100 characters, lower-case `a-z 0-9 . -`, at least one dot, starts and ends with a letter or digit. Importing the same `id` again updates the app and keeps its data. |
+| `name` | required | 1–30 characters, or `$key`: see [Languages](#languages-i18njson) |
+| `version` | required | `1.2.3` (three numbers) |
+| `description` | optional | up to 200 characters, or `$key` |
+| `author` | optional | up to 60 characters |
+| `icon` | optional | path of a square PNG in the package, 180–1024 px. Without one Tide draws the first letter. |
+| `entry` | optional | path of the first page; default `index.html` |
+| `hosts` | optional | sites `tide.fetch` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
+| `capabilities` | optional | any of `"player"` (use `tide.player`) and `"login"` (requests to `hosts` carry the user's login, and `tide.login` works) |
+| `background` | optional | `{ "light": "#rrggbb", "dark": "#rrggbb" }`, drawn behind the status bar and while loading. A page that changes its colour while it runs sets `<meta name="theme-color">`, and the status bar follows |
+
+Unknown fields are ignored by Tide and reported as a warning by `tideapp check`. The user sees `hosts` and `capabilities` before installing, and again when an update asks for more.
+
+### Languages: `i18n.json`
+
+Optional. A file named exactly `i18n.json`, next to `tideapp.json`, holds the texts of the mini app in every language it has:
+
+```json
+{
+  "default": "en",
+  "strings": {
+    "en":      { "name": "Reader", "about": "Read anywhere", "count": "{n} articles" },
+    "zh-Hans": { "name": "阅读器", "about": "随时随地阅读", "count": "{n} 篇文章" }
+  }
+}
+```
+
+- `strings` has one flat list of texts per language. A language is a tag such as `en`, `zh-Hans` or `pt-BR`; upper and lower case are the same.
+  `default` is one of them, and holds every text. The file has at most 1 MB.
+- Which language: the one Tide is shown in (`tide.locale`). First the same tag, then a shorter one (`zh-Hans`, then `zh`), then any other of the
+  same language (the first one by name), then `default`. A text that is missing in that language is taken from `default`.
+- In `tideapp.json`, `"name": "$name"` and `"description": "$about"` take the text with that key, and the limits of the fields count for every language.
+  `$$` at the start stands for a real `$`. No other field can refer to a text. Without an `i18n.json`, `$` means nothing special.
+- In the pages, `tide.t('count', { n: 12 })` gives the text.
+- A file with this name that breaks these rules makes the package invalid.
+
+## Subscription
+
+A subscription adds several mini apps with one link, and keeps them up to date. The link points to a JSON file
+(at most 1 MB), which any static host can serve. `tideapp feed` in the SDK writes it.
+
+```json
+{
+  "tideapps": 1,
+  "name": "My mini apps",
+  "description": "optional",
+  "apps": [
+    { "id": "com.example.reader", "version": "1.2.0", "name": "Reader", "url": "com.example.reader-1.2.0.tideapp", "sha256": "…" }
+  ]
+}
+```
+
+| Field | | Rule |
+|---|---|---|
+| `tideapps` | required | `1` |
+| `name` | required | 1–40 characters |
+| `description` | optional | up to 200 characters |
+| `apps` | required | 1–50 entries, each `id` once |
+| `apps[].id`, `apps[].version` | required | the same as in the package's `tideapp.json`; a package that says otherwise is refused |
+| `apps[].url` | required | the `.tideapp`, absolute or relative to the subscription link; https if the link is https |
+| `apps[].name` | optional | shown before the package is downloaded |
+| `apps[].names` | optional | the same name by language, `{ "en": "Reader", "zh-Hans": "阅读器" }`; `tideapp feed` fills it in from `i18n.json` |
+| `apps[].sha256` | optional | of the `.tideapp`, 64 hex digits; a package that differs is refused |
+
+- The user sees the sites and capabilities of every mini app, chooses which to add, and can remove any of them later.
+- Tide reads the link once a day. A higher `version` is installed by itself, unless it asks for more sites or
+  capabilities: then the user has to confirm it. A lower version is ignored.
+- Mini apps listed later are shown to the user, never added by themselves. One that leaves the list stays installed.
+- The link should be https. Over http, others on the network can see and replace the packages: Tide warns before it
+  reads the link and marks the subscription as not encrypted. Apart from that it works the same.
+- The user can turn a subscription, or one mini app, off and on again. While it is off, its mini apps are not on the
+  start page, cannot be opened and are not updated; their data is kept.
+- A subscription never replaces a mini app that came from a file or another subscription unless the user chooses so.
+- `tidebrowser://miniapps?url=<link>` opens the link in Tide, for a QR code or a button on a web page.
+
+## Page environment
+
+- Files are served from the mini app's own origin; `/x/y.js` is the file `x/y.js`. A missing file is a 404. There is no fallback to the entry page.
+- Content Security Policy, sent with every file:
+  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
+  So: no inline `<script>`, no `onclick=""`, no CDN, no `eval`. Pictures may come from any site.
+- `navigator.wakeLock.request('screen')` keeps the screen on, as in Safari: until it is released, or the mini app leaves the screen. Ask only while the user follows something without touching it.
+- Web Audio goes on in the background and with the screen locked after `navigator.audioSession.type = 'playback'`, and ignores the silent switch. Sound stops when the user closes the mini app.
+- The app cannot navigate away from its own files. `history.pushState` works, and swiping from the left edge goes back.
+- `localStorage` and IndexedDB work, belong to this mini app only, and are erased when it is removed. Cookies of the browser are never visible to the mini app, not even with `login`.
+- The engine is WebKit of iOS 26. The simulator uses Chrome, so avoid Chrome-only features.
+- Tide draws a capsule (menu and close) in the top right corner, above the page. Keep the top `--tide-capsule-height` × right `--tide-capsule-width` free; both are CSS variables on `<html>` (108px and 48px, margins included).
+- `viewport-fit=cover` and `env(safe-area-inset-bottom)` work. The page starts below the status bar. While a player is docked at the top, the page is shorter and starts below it.
+- Light and dark mode follow the system (`prefers-color-scheme`).
+- Closing a mini app does not always end it: Tide may keep the page in memory for about 10 minutes and show it again as it was
+  when the user comes back (see `tide.app.onresume`). At any other time the app starts from its entry page.
+
+## `tide`
+
+Every function except `tide.t` returns a Promise. A failure rejects with an `Error` that has a `code`:
+`bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, or the capability is not declared), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
+
+### `tide.version`, `tide.platform`
+`3`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+
+### `tide.t(key, values?)` → string, `tide.locale`
+The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
+placeholder without a value stays as it is. A key that does not exist gives the key itself and a warning in the log.
+The result is plain text: escape it like any other before it goes into HTML.
+
+`tide.locale` is the language Tide is shown in, such as `zh-Hans` or `en`. It is there with or without `i18n.json`: use it for dates and numbers
+(`toLocaleDateString(tide.locale)`), or to ask a site for a language. `navigator.language` may say something else. It does not change while the mini app runs.
+
+### `tide.fetch(url, options?)` → `{ status, url, headers, text }`
+Reads a declared site without CORS. HTTPS on port 443 only, at most 8 MB, redirects only to declared sites.
+- `method`: GET (default), POST, HEAD, PUT, PATCH, DELETE. `body`: a string of at most 1 MB.
+- `headers`: only `accept`, `accept-language`, `content-type`, `cache-control`, `if-modified-since`, `if-none-match`, `x-requested-with` are sent; others are dropped.
+- `timeout`: milliseconds, default 45000, at most 120000.
+- `responseType: 'base64'`: the result has `base64` instead of `text`.
+- `credentials`: with the `login` capability, `'include'` (default) sends the cookies that Tide's browser has for this address,
+  and keeps the ones the site sets, exactly as if the user had opened it in a tab; `'omit'` sends no login. Without the capability
+  no login is ever sent. The mini app never sees a cookie: `set-cookie` is removed from `headers`.
+- Requests carry the user agent of Tide's browser.
+- Some sites check for a person first (Cloudflare and the like: status 403 or 503 with `cf-mitigated: challenge`). Tide then shows that page of the
+  site to the user, and answers the call with the real response once the check is passed. There is nothing to do for
+  the mini app, and the time does not count for `timeout`. If the user closes the page the call fails with
+  `verification`; show a button to try again. Several calls to one site share one check. A site can still refuse afterwards.
+- Pictures loaded with `<img>` carry no login. For a picture that needs one, use `responseType: 'base64'` and a `data:` address.
+- `url` is the address after redirects. `headers` has lower-case names. A 404 or 500 is a normal result; check `status`.
+
+### `tide.openURL(url)`
+Opens an http(s) page in a normal browser tab and leaves the mini app.
+
+### `tide.login(url, options?)` → `boolean` (needs the `login` capability)
+Opens a page of a declared site over the mini app, where the user logs in as in the browser; the login is shared with the browser's own tabs.
+Call it from a button, after a request has shown that the user is not logged in.
+- `until`: an address of a declared site. The page closes by itself when the user arrives at an address that starts with it, such as
+  the profile; an address without a path means the home page only. The page it starts on does not count. Without `until` the user taps 完成.
+- `true` when the page closed that way or with 完成, `false` when the user cancelled. Then ask the site again: only its answer says who is logged in.
+
+### `tide.cache`
+Keeps data between visits, so that the app shows something at once and refreshes it quietly.
+```js
+await tide.cache.show('home', loadHome, (home, info) => draw(home), { fresh: 60_000 });
+```
+- `show(key, load, render, { fresh = 0 }?)`: calls `render(value, { cached: true, savedAt })` with the saved value at once, then
+  `load()`, saves what it returns, and calls `render(value, { cached: false, savedAt })` if it is different. With nothing saved it only loads.
+  A saved value younger than `fresh` milliseconds is not loaded again. If `load` fails and there was a saved value, `render` is called
+  once more with it and `{ cached: true, savedAt, error }`; with nothing saved `show` rejects. Resolves to the value shown last.
+  The user may have moved on before the second `render`: check that its page is still the one on screen.
+- `get(key)` → `{ value, savedAt }` or `null`; `set(key, value)`; `delete(key)`; `clear()`. `savedAt` is in milliseconds, like `Date.now()`.
+- Values are anything JSON can hold, at most 2 MB each (`too_large`); keys have 1–200 characters. 20 MB per mini app: beyond that the values saved
+  longest ago go first. The user and the system can clear it at any time: keep what must not be lost in `localStorage` or IndexedDB.
+- With `login`, what a site shows a logged-in user is saved too. Put the user's name or id in the key if the site has several accounts.
+
+### `tide.app.onresume`
+`tide.app.onresume = ({ away }) => { … }` is called when the user comes back to a mini app that was kept in memory; `away` is the
+time since it was closed, in milliseconds. Refresh quietly if it was long enough for the content to change.
+
+### `tide.player` (needs the `player` capability)
+```js
+tide.player.onchange = ({ state, index, position, duration, message }) => { … };
+await tide.player.open({
+  title: 'Series',
+  episodes: [{ title: 'Episode 1' }, { title: 'Episode 2' }],
+  index: 0,          // which one to start with
+  position: 0,       // seconds
+  source: async index => ({ embed: 'https://player.example/?v=1', referer: 'https://site.example/play/1' }),
+});
+await tide.player.go(1);
+await tide.player.close();
+```
+- `source(index)` is asked when an episode is about to play, and ahead of time for the next one. Return either
+  - `{ url, referer? }`: a video file or HLS list, played as is; or
+  - `{ embed, referer }`: the page of an embedded player. Tide loads it out of sight and finds the video. `referer` is the page it is normally embedded in.
+  Return a fresh address every time: signed ones expire. No DRM. Video and embed addresses need not be in `hosts`; http and https are both allowed. With `login`, the ones that are in `hosts` get the user's cookies.
+- One player per mini app. `open` again replaces the list. At the end Tide counts down 5 seconds and plays the next episode.
+- `state`: `loading`, `playing`, `paused`, `ended`, `failed` (with `message`), `closed`. `position` and `duration` are seconds and are present except in `loading` and `failed`. While playing it is called about every 2 seconds: save progress here.
+- `open` resolves when the request is accepted, not when the video plays.
+
+## Host protocol (for the two implementations, not for mini apps)
+
+Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ list, title, titles, index, position }`, `player.go` `{ index }`, `player.close`, `log` `{ level, message }`,
+`login` `{ url, until? }` → boolean, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`.
+`__tideHost` also carries `locale` and `strings`: the texts for that language, with the missing ones filled in from `default`.
+The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
+Calls are accepted only from the main frame of the mini app's own origin.
+The host keeps the last 200 log lines (page errors, failed calls, failed files) for "copy error report". While dev mode is on in Tide, a mini app pushed from a computer also reports `console.debug`, `log` and `info`, and the computer can read them (`tideapp push`).
+Finding a video in an `embed`: 11 s, then one new attempt of 15 s, then `failed`. Found addresses are reused for at most one hour.
+A check by the site: one page per site at a time; calls that meet the check meanwhile wait for it, then each is sent once more. After the user has
+closed it, calls to that site fail with `verification` for 3 s without showing it again, so that calls that were already on their way do not open it once more. A mini app that is not on screen never shows it.
+Without `login`, and with `credentials: 'omit'`, only the cookies of the check itself (`cf_clearance`, `__cf_bm`, `_cfuvid`) are sent.

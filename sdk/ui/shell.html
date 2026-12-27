@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Tide Mini App Simulator</title>
+  <link rel="stylesheet" href="/shell.css">
+</head>
+<body>
+  <div id="layout" class="layout">
+    <section class="phone-pane">
+      <div id="phone-frame" class="phone-frame">
+        <div id="phone-screen" class="phone-screen">
+          <div id="status-bar" class="status-bar">
+            <span class="sb-time">9:41</span>
+            <div class="sb-island" aria-hidden="true"></div>
+            <div class="sb-icons" aria-hidden="true">
+              <svg viewBox="0 0 18 12" width="17" height="11" fill="currentColor">
+                <rect x="0" y="7" width="3" height="5" rx="0.8"/>
+                <rect x="4.5" y="5" width="3" height="7" rx="0.8"/>
+                <rect x="9" y="2.5" width="3" height="9.5" rx="0.8"/>
+                <rect x="13.5" y="0" width="3" height="12" rx="0.8"/>
+              </svg>
+              <svg viewBox="0 0 24 12" width="23" height="11" fill="currentColor">
+                <rect x="0.5" y="0.5" width="20" height="11" rx="3" fill="none" stroke="currentColor" stroke-opacity="0.45"/>
+                <rect x="2" y="2" width="17" height="8" rx="1.6"/>
+                <path d="M22 4v4a1.5 1.5 0 0 0 0-4z" opacity="0.5"/>
+              </svg>
+            </div>
+          </div>
+
+          <div id="app-stage" class="app-stage">
+            <div id="player-dock" class="player-dock hidden" data-testid="player-dock">
+              <video id="player-video" playsinline muted preload="auto"></video>
+              <div id="player-loading" class="player-overlay hidden">
+                <div class="spinner"></div>
+                <div id="player-loading-text">正在打开视频…</div>
+              </div>
+              <div id="player-countdown" class="player-overlay hidden">
+                <div id="countdown-title" class="countdown-title"></div>
+                <div class="countdown-actions">
+                  <button id="countdown-cancel" class="pill-btn ghost" type="button">取消</button>
+                  <button id="countdown-now" class="pill-btn primary" type="button">立即播放</button>
+                </div>
+              </div>
+              <div id="player-notice" class="player-overlay hidden">
+                <div id="player-notice-title" class="notice-title"></div>
+                <div id="player-notice-url" class="notice-url"></div>
+              </div>
+              <div class="player-top-bar">
+                <div id="player-title" class="player-title"></div>
+                <div class="player-top-btns">
+                  <button id="player-mute" class="icon-btn" type="button" title="静音/取消静音" data-testid="player-mute">静音</button>
+                  <button id="player-close" class="icon-btn" type="button" title="关闭播放器" data-testid="player-close">✕</button>
+                </div>
+              </div>
+              <div class="player-controls">
+                <button id="player-play" class="ctrl-btn" type="button" data-testid="player-play">播放</button>
+                <span id="player-time" class="time-label">0:00 / 0:00</span>
+                <input id="player-scrubber" type="range" min="0" max="100" step="0.1" value="0" aria-label="播放进度">
+                <button id="player-next" class="ctrl-btn" type="button" data-testid="player-next">下一集</button>
+              </div>
+            </div>
+
+            <div id="app-container" class="app-container">
+              <iframe
+                id="app-frame"
+                name="tide-mini-app"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
+                allow="screen-wake-lock; web-share"
+              ></iframe>
+              <div id="tide-capsule" class="tide-capsule" aria-label="Mini app capsule">
+                <button id="capsule-menu-btn" class="capsule-btn" type="button" title="菜单" aria-label="菜单">⋯</button>
+                <span class="capsule-sep"></span>
+                <button id="capsule-close-btn" class="capsule-btn" type="button" title="关闭并重置" aria-label="关闭并重置">✕</button>
+              </div>
+              <div id="capsule-menu" class="capsule-menu hidden">
+                <button id="menu-reload" type="button">重新载入</button>
+                <div id="menu-meta" class="menu-meta"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="home-indicator" aria-hidden="true"></div>
+          <div id="login-banner" class="login-banner hidden" data-testid="login-banner">
+            <div class="login-banner-info">
+              <strong>正在浏览器中登录</strong>
+              <span id="login-banner-url"></span>
+            </div>
+            <div class="login-banner-actions">
+              <button id="login-cancel-btn" class="pill-btn ghost" type="button">取消</button>
+              <button id="login-done-btn" class="pill-btn primary" type="button">完成</button>
+            </div>
+          </div>
+          <div id="toast-banner" class="toast-banner hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="inspector-pane">
+      <header class="inspector-header">
+        <div>
+          <div class="app-heading">
+            <h1 id="meta-name">Tide Mini App</h1>
+            <span id="meta-version" class="badge"></span>
+          </div>
+          <div id="meta-id" class="meta-sub"></div>
+          <div id="meta-hosts" class="meta-chips"></div>
+        </div>
+        <div class="toolbar">
+          <button id="btn-reload" class="tool-btn" type="button">刷新</button>
+          <button id="btn-resume" class="tool-btn" type="button">重新打开</button>
+          <button id="btn-clear-cache" class="tool-btn" type="button">清空缓存</button>
+          <select id="language" class="tool-btn" aria-label="语言" title="潮汐的语言"></select>
+          <button id="btn-theme" class="tool-btn" type="button">深色模式</button>
+          <button id="btn-copy-report" class="tool-btn" type="button">复制错误报告</button>
+        </div>
+      </header>
+
+      <div id="player-info-strip" class="player-info-strip hidden"></div>
+
+      <div class="inspector-columns">
+        <section class="panel-box">
+          <div class="panel-head">
+            <h2>tide.* 调用</h2>
+            <span id="calls-count" class="count">0</span>
+          </div>
+          <div id="calls-list" class="stream"></div>
+        </section>
+
+        <section class="panel-box">
+          <div class="panel-head">
+            <h2>错误与日志</h2>
+            <span id="logs-count" class="count">0</span>
+          </div>
+          <div id="logs-list" class="stream"></div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script id="sim-config" type="application/json">__SIM_CONFIG_JSON__</script>
+  <script src="/shell.js"></script>
+</body>
+</html>

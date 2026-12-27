@@ -1,0 +1,20 @@
+[
+  { "wait": { "selector": ".card:not(.ghost)" } },
+  { "expect": { "selector": ".card:not(.ghost)", "countMin": 4 } },
+  { "screenshot": "01-browse.png" },
+  { "type": { "selector": "#search-input", "text": "CSP" } },
+  { "wait": 250 },
+  { "expect": "document.querySelectorAll('.card:not(.ghost)').length > 0 && document.querySelectorAll('.card:not(.ghost)').length < 6" },
+  { "tap": ".card:not(.ghost)" },
+  { "wait": { "selector": ".detail-hero" } },
+  { "screenshot": "02-detail.png" },
+  { "tap": "[data-toggle-save]" },
+  { "expect": "document.querySelector('[data-toggle-save]').textContent === tide.t('saved')" },
+  { "tap": "[data-back]" },
+  { "wait": 250 },
+  { "resume": { "away": 600000 } },
+  { "wait": 250 },
+  { "tap": "[data-tab='saved']" },
+  { "wait": { "selector": ".saved-list .card" } },
+  { "screenshot": "03-saved.png" }
+]

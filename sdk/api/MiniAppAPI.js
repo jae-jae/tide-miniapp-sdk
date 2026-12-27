@@ -1,0 +1,195 @@
+// The `tide` object every mini app sees. Tide on the phone and the simulator on a computer inject THIS file
+// unchanged, so a mini app cannot tell them apart. See MiniApps/SPEC.md. The host defines, just before it:
+//   window.__tideHost = { platform: 'ios' | 'simulator', capsule: { width, height }, locale, strings: { key: text },
+//     call(op, data) -> Promise<{ ok: true, value } | { ok: false, code, message }> }
+// and talks back through window.__tideReceive(event, payload) and window.__tideSource(list, index).
+(() => {
+  'use strict';
+  const host = window.__tideHost;
+  if (!host || window.tide) return;
+  delete window.__tideHost;
+
+  class TideError extends Error {
+    constructor(code, message) { super(message); this.name = 'TideError'; this.code = code; }
+  }
+  const call = async (op, data = {}) => {
+    const reply = await host.call(op, data);
+    if (reply?.ok) return reply.value;
+    throw new TideError(reply?.code || 'internal', reply?.message || 'The call failed.');
+  };
+  const bad = message => { throw new TideError('bad_request', message); };
+  const address = value => { try { return new URL(value).href; } catch { return bad(`Not a full address: ${value}`); } };
+
+  // ----- language: the host has already chosen it and filled the gaps -----
+  const strings = host.strings || {}, unknown = new Set();
+  const t = (key, values) => {
+    if (!Object.hasOwn(strings, key)) {
+      if (!unknown.has(key)) console.warn(`i18n.json has no text "${key}".`);
+      unknown.add(key);
+      return String(key);
+    }
+    return strings[key].replace(/\{(\w+)\}/g, (all, name) => values && Object.hasOwn(values, name) ? String(values[name]) : all);
+  };
+
+  // ----- player -----
+  let list = 0, source = null, lists = 0;
+  const player = {
+    onchange: null,
+    async open(options) {
+      const episodes = options?.episodes, index = options?.index ?? 0;
+      if (typeof options?.source !== 'function') bad('player.open needs a source(index) function.');
+      if (!Array.isArray(episodes) || !episodes.length) bad('player.open needs at least one episode.');
+      if (!Number.isInteger(index) || !episodes[index]) bad('player.open: index is outside the episode list.');
+      // The host may ask for the first source before it answers, so the new list counts at once; a refused one is undone.
+      const before = [list, source], mine = list = ++lists;
+      source = options.source;
+      try {
+        await call('player.open', { list, title: String(options.title ?? ''), index,
+          titles: episodes.map(e => String(e?.title ?? '')), position: Math.max(0, Number(options.position) || 0) });
+      } catch (error) {
+        if (list === mine) [list, source] = before;
+        throw error;
+      }
+    },
+    go: index => call('player.go', { index }),
+    close: () => call('player.close'),
+  };
+
+  // The host asks where an episode is. A question about an older list gets no answer.
+  const answerSource = async (asked, index) => {
+    if (asked !== list || !source) return { ok: false, code: 'cancelled', message: 'The episode list has changed.' };
+    try {
+      const found = await source(index);
+      const value = {};
+      for (const key of ['url', 'embed', 'referer']) if (found?.[key]) value[key] = address(found[key]);
+      if (!value.url === !value.embed) bad('source(index) must return either url or embed.');
+      if (value.embed && !value.referer) bad('source(index): embed needs a referer.');
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, code: error?.code || 'internal', message: String(error?.message || error) };
+    }
+  };
+  // ----- app -----
+  const app = { onresume: null };
+  const receive = (event, payload) => {
+    try {
+      if (event === 'player') player.onchange?.(payload);
+      else if (event === 'resume') app.onresume?.(payload);
+    } catch (error) { console.error(error); }
+  };
+
+  // ----- cache: the host keeps text; everything else about it is decided here, the same on every host -----
+  const named = key => (typeof key === 'string' && key.length >= 1 && key.length <= 200 ? key : bad('A cache key is a string of 1 to 200 characters.'));
+  const cache = Object.freeze({
+    async get(key) {
+      const hit = await call('cache.get', { key: named(key) });
+      return hit ? { value: JSON.parse(hit.text), savedAt: hit.savedAt } : null;
+    },
+    async set(key, value) {
+      const text = JSON.stringify(value);
+      if (text === undefined) bad('cache.set needs a value that JSON can hold.');
+      await call('cache.set', { key: named(key), text });
+    },
+    async delete(key) { await call('cache.delete', { key: named(key) }); },
+    async clear() { await call('cache.clear'); },
+    async show(key, load, render, options) {
+      named(key);
+      if (typeof load !== 'function' || typeof render !== 'function') bad('cache.show needs a load and a render function.');
+      // A cache that cannot be read or written must never keep the app from showing its content.
+      const saved = await cache.get(key).catch(error => { console.warn(error); return null; });
+      if (saved) {
+        await render(saved.value, { cached: true, savedAt: saved.savedAt });
+        const age = Date.now() - saved.savedAt;
+        if (age >= 0 && age < (Number(options?.fresh) || 0)) return saved.value;
+      }
+      let value;
+      try { value = await load(); } catch (error) {
+        if (!saved) throw error;
+        await render(saved.value, { cached: true, savedAt: saved.savedAt, error });
+        return saved.value;
+      }
+      await cache.set(key, value).catch(error => console.warn(error));
+      if (saved && JSON.stringify(saved.value) === JSON.stringify(value)) return saved.value;
+      await render(value, { cached: false, savedAt: Date.now() });
+      return value;
+    },
+  });
+
+  // ----- log: the user can copy it from the mini app's menu and hand it to whoever maintains the app -----
+  const report = (level, message) => { host.call('log', { level, message: String(message).slice(0, 4000) }).catch(() => {}); };
+  // WebKit's stack has only the places, Chrome's starts with the message.
+  const describe = error => {
+    if (!(error instanceof Error)) return error;
+    const stack = error.stack || '';
+    return stack.includes(error.message) && stack.startsWith(error.name) ? stack : `${error.name}: ${error.message}\n${stack}`.trim();
+  };
+  for (const level of host.verbose ? ['debug', 'log', 'info', 'warn', 'error'] : ['warn', 'error']) {
+    const original = console[level].bind(console);
+    console[level] = (...items) => {
+      original(...items);
+      report(level, items.map(i => i instanceof Error ? describe(i) : typeof i === 'object' ? JSON.stringify(i) : i).join(' '));
+    };
+  }
+  addEventListener('error', e => {
+    const file = e.target !== window && (e.target?.src || e.target?.href);
+    // A picture that a site no longer has is no fault of the mini app.
+    if (file) report(e.target.tagName === 'IMG' ? 'warn' : 'error', `Could not load ${file}`);
+    else report('error', e.error ? describe(e.error) : e.message);
+  }, true);
+  addEventListener('unhandledrejection', e => report('error', `Unhandled: ${describe(e.reason)}`));
+
+  // ----- navigator.wakeLock, which WebKit refuses to pages inside an app: the same, with Tide keeping the screen on -----
+  if (host.wakeLock) {
+    const held = new Set();
+    class WakeLockSentinel extends EventTarget {
+      type = 'screen';
+      released = false;
+      onrelease = null;
+      async release() {
+        if (this.released) return;
+        this.released = true;
+        held.delete(this);
+        if (!held.size) host.call('wakeLock', { on: false }).catch(() => {});
+        const event = new Event('release');
+        this.onrelease?.(event);
+        this.dispatchEvent(event);
+      }
+    }
+    const request = async (type = 'screen') => {
+      if (type !== 'screen') throw new TypeError('Only "screen" is supported.');
+      if (document.visibilityState !== 'visible') throw new DOMException('The page is not visible.', 'NotAllowedError');
+      const lock = new WakeLockSentinel();
+      held.add(lock);
+      try { await call('wakeLock', { on: true }); } catch (error) { held.delete(lock); throw new DOMException(error.message, 'NotAllowedError'); }
+      return lock;
+    };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') for (const lock of [...held]) lock.release(); });
+    Object.defineProperty(navigator, 'wakeLock', { value: Object.freeze({ request }), configurable: true });
+  }
+
+  const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
+  define('tide', Object.freeze({
+    version: 3,
+    platform: host.platform,
+    locale: host.locale,
+    t,
+    fetch: async (url, options) => call('fetch', { url: address(url), method: options?.method, headers: options?.headers,
+      body: options?.body, timeout: options?.timeout, responseType: options?.responseType, credentials: options?.credentials }),
+    openURL: async url => call('openURL', { url: address(url) }),
+    login: async (url, options) => call('login', { url: address(url), ...(options?.until ? { until: address(options.until) } : {}) }),
+    cache,
+    app,
+    player,
+  }));
+  define('__tideReceive', receive);
+  define('__tideSource', answerSource);
+
+  const root = document.documentElement;
+  const place = target => {
+    target.style.setProperty('--tide-capsule-width', `${host.capsule.width}px`);
+    target.style.setProperty('--tide-capsule-height', `${host.capsule.height}px`);
+  };
+  if (root) place(root); else new MutationObserver((_, watcher) => {
+    if (document.documentElement) { watcher.disconnect(); place(document.documentElement); }
+  }).observe(document, { childList: true });
+})();
