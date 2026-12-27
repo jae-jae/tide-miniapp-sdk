@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { packPackage } from './pack.mjs';
 
-/** Talks to Tide's dev mode on a phone or tablet: 更多 → 小程序 → 开发模式 shows the address. */
+/** Talks to Tide's dev mode on a phone or tablet: More → Mini Apps → Dev Mode shows the address. */
 export class DeviceError extends Error {
   constructor(code, message) {
     super(message);
@@ -16,13 +16,13 @@ export function deviceAddress(text) {
   const found = String(text ?? '').match(/(?:https?:\/\/)?(\d{1,3}(?:\.\d{1,3}){3}|localhost)(:\d+)\/([a-z0-9]+)/i);
   if (!found) {
     throw new DeviceError('bad_request',
-      'Give the whole address with --to (or in TIDEAPP_DEVICE), such as http://192.168.1.20:8787/abcd…  Tide shows it in 更多 → 小程序 → 开发模式.');
+      'Give the whole address with --to (or in TIDEAPP_DEVICE), such as http://192.168.1.20:8787/abcd…  Tide shows it in More → Mini Apps → Dev Mode.');
   }
   return `http://${found[1]}${found[2]}/${found[3]}`;
 }
 
 const UNREACHABLE = `Cannot reach Tide on the device. Check that
-  - Tide is open on the device, unlocked, with dev mode on (更多 → 小程序 → 开发模式)
+  - Tide is open on the device, unlocked, with dev mode on (More → Mini Apps → Dev Mode)
   - the address is still the one shown there
   - the device and this computer are on the same network (no guest Wi-Fi, no VPN in between)
   - on a Mac, the app this runs in is allowed in System Settings → Privacy & Security → Local Network`;

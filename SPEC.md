@@ -157,8 +157,8 @@ Opens an http(s) page in a normal browser tab and leaves the mini app.
 Opens a page of a declared site over the mini app, where the user logs in as in the browser; the login is shared with the browser's own tabs.
 Call it from a button, after a request has shown that the user is not logged in.
 - `until`: an address of a declared site. The page closes by itself when the user arrives at an address that starts with it, such as
-  the profile; an address without a path means the home page only. The page it starts on does not count. Without `until` the user taps 完成.
-- `true` when the page closed that way or with 完成, `false` when the user cancelled. Then ask the site again: only its answer says who is logged in.
+  the profile; an address without a path means the home page only. The page it starts on does not count. Without `until` the user taps Done.
+- `true` when the page closed that way or with Done, `false` when the user cancelled. Then ask the site again: only its answer says who is logged in.
 
 ### `tide.cache`
 Keeps data between visits, so that the app shows something at once and refreshes it quietly.

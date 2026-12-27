@@ -9,3 +9,5 @@ You are building a mini app for the Tide browser.
 3. **Build** in a folder of its own, outside `sdk/`, `template/` and `examples/`, and do not change those. Start with `node sdk/bin/tideapp.mjs new`;
    all commands: `node sdk/bin/tideapp.mjs --help`.
 4. **Test** in the simulator with `tideapp run` and look at the screenshots, then `tideapp pack`. Tell the user where the `.tideapp` file is and how to install it.
+
+Answer in the language of the user, and make that the default language of the mini app. Tide shows its menus in its own language; these documents use the English names.

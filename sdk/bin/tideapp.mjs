@@ -24,7 +24,7 @@ Usage:
                                               Install and open it on a phone in dev mode, then print its log
   tideapp log --to <address> [--watch]        Print what the pushed mini app logged on the phone
   tideapp shot --to <address> [-o file.png]   Take a picture of it on the phone
-  <address> is in Tide: 更多 → 小程序 → 开发模式. TIDEAPP_DEVICE can hold it instead of --to
+  <address> is in Tide: More → Mini Apps → Dev Mode. TIDEAPP_DEVICE can hold it instead of --to
   --lang is what Tide would be shown in (zh-Hans, en); without it the default language of i18n.json
 `);
 }

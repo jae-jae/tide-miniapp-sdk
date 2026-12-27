@@ -81,7 +81,7 @@
   function applyTheme() {
     document.documentElement.classList.toggle('dark', dark);
     iframe.style.colorScheme = dark ? 'dark' : 'light';
-    $('btn-theme').textContent = dark ? '浅色模式' : '深色模式';
+    $('btn-theme').textContent = dark ? 'Light Mode' : 'Dark Mode';
     const bg = pageColor || (dark ? manifest.background?.dark : manifest.background?.light);
     if (bg) {
       phoneScreen.style.backgroundColor = bg;
@@ -107,7 +107,7 @@
     for (const h of manifest.hosts || []) chips.push(`host: ${h}`);
     for (const c of manifest.capabilities || []) chips.push(`cap: ${c}`);
     $('meta-hosts').innerHTML = chips.map(c => `<span class="chip">${escapeHtml(c)}</span>`).join('');
-    $('menu-meta').textContent = `${manifest.name || ''} ${manifest.version || ''} · ${(manifest.hosts || []).join('、') || '无网络权限'}`;
+    $('menu-meta').textContent = `${manifest.name || ''} ${manifest.version || ''} · ${(manifest.hosts || []).join(', ') || 'No network access'}`;
     applyTheme();
   }
 
@@ -167,7 +167,7 @@
     if (state === 'loading') {
       payload = { state: 'loading', index: queue.index };
     } else if (state === 'failed') {
-      payload = { state: 'failed', index: queue.index, message: String(extra.message || '播放失败') };
+      payload = { state: 'failed', index: queue.index, message: String(extra.message || 'Playback failed') };
     } else {
       payload = {
         state,
@@ -193,11 +193,11 @@
 
   function updateControls() {
     if (!queue) return;
-    const epTitle = queue.titles[queue.index] || `第 ${queue.index + 1} 集`;
+    const epTitle = queue.titles[queue.index] || `Episode ${queue.index + 1}`;
     playerTitle.textContent = [queue.title, epTitle].filter(Boolean).join(' · ');
     playerNext.disabled = queue.index + 1 >= queue.titles.length;
-    playerPlay.textContent = video.paused ? '播放' : '暂停';
-    playerMute.textContent = video.muted ? '静音' : '有声';
+    playerPlay.textContent = video.paused ? 'Play' : 'Pause';
+    playerMute.textContent = video.muted ? 'Muted' : 'Sound On';
     const dur = Number.isFinite(video.duration) ? video.duration : 0;
     const pos = Number.isFinite(video.currentTime) ? video.currentTime : 0;
     playerTime.textContent = `${fmtClock(pos)} / ${fmtClock(dur)}`;
@@ -267,8 +267,8 @@
     if (!queue || queue.index + 1 >= queue.titles.length) return;
     clearInterval(countdownTimer);
     countdownRemaining = 5;
-    const nextName = queue.titles[queue.index + 1] || `第 ${queue.index + 2} 集`;
-    countdownTitle.textContent = `${countdownRemaining} 秒后播放 ${nextName}`;
+    const nextName = queue.titles[queue.index + 1] || `Episode ${queue.index + 2}`;
+    countdownTitle.textContent = `${nextName} plays in ${countdownRemaining} s`;
     playerCountdown.classList.remove('hidden');
 
     countdownTimer = setInterval(() => {
@@ -282,7 +282,7 @@
           loadEpisode(queue.index + 1, 0);
         }
       } else {
-        countdownTitle.textContent = `${countdownRemaining} 秒后播放 ${nextName}`;
+        countdownTitle.textContent = `${nextName} plays in ${countdownRemaining} s`;
       }
     }, 1000);
   }
@@ -299,8 +299,8 @@
     progressTimer = null;
     reportHostLog('error', `Player failed (${foundUrl}): ${detail}`);
     playerInfoStrip.classList.remove('hidden');
-    playerInfoStrip.textContent = `播放失败 (${foundUrl}): ${detail}`;
-    playerNoticeTitle.textContent = `无法播放视频 (${detail})：`;
+    playerInfoStrip.textContent = `Playback failed (${foundUrl}): ${detail}`;
+    playerNoticeTitle.textContent = `Cannot play the video (${detail}):`;
     playerNoticeUrl.textContent = foundUrl;
     playerNotice.classList.remove('hidden');
     emitPlayerState('failed', { message: detail });
@@ -321,7 +321,7 @@
     statusBar.style.color = '';
     playerNotice.classList.add('hidden');
     playerLoading.classList.remove('hidden');
-    playerLoadingText.textContent = `正在打开 ${queue.titles[index] || `第 ${index + 1} 集`}…`;
+    playerLoadingText.textContent = `Opening ${queue.titles[index] || `Episode ${index + 1}`}…`;
     video.pause();
     video.removeAttribute('src');
     video.load();
@@ -335,12 +335,12 @@
 
       playerInfoStrip.classList.remove('hidden');
       playerInfoStrip.textContent =
-        `播放器源: ${resolved.url} (${resolved.isHls ? 'HLS' : 'Direct'}${resolved.resolveMs != null ? ` · ${resolved.resolveMs}ms` : ''}${resolved.cached ? ' · cached' : ''})`;
+        `Source: ${resolved.url} (${resolved.isHls ? 'HLS' : 'Direct'}${resolved.resolveMs != null ? ` · ${resolved.resolveMs}ms` : ''}${resolved.cached ? ' · cached' : ''})`;
 
       const canHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
       if (resolved.isHls && !canHls) {
         playerLoading.classList.add('hidden');
-        playerNoticeTitle.textContent = '已找到视频地址，但当前桌面浏览器不支持直接播放 HLS (.m3u8)：';
+        playerNoticeTitle.textContent = 'The video was found, but this browser cannot play HLS (.m3u8) by itself:';
         playerNoticeUrl.textContent = resolved.url;
         playerNotice.classList.remove('hidden');
         reportHostLog('warn', `HLS playback unsupported natively in this browser: ${resolved.url}`);
@@ -366,9 +366,9 @@
       const msg = err.message || String(err);
       reportHostLog('error', `Player source failed: ${msg}`);
       playerInfoStrip.classList.remove('hidden');
-      playerInfoStrip.textContent = `解析失败: ${msg}`;
+      playerInfoStrip.textContent = `Not found: ${msg}`;
       playerLoading.classList.add('hidden');
-      playerNoticeTitle.textContent = `打开失败：${msg}`;
+      playerNoticeTitle.textContent = `Could not open: ${msg}`;
       playerNoticeUrl.textContent = '';
       playerNotice.classList.remove('hidden');
       emitPlayerState('failed', { message: msg });
@@ -506,17 +506,17 @@
   $('capsule-close-btn').addEventListener('click', () => {
     closePlayer(true);
     reloadApp();
-    showToast('已重置小程序');
+    showToast('Mini app reset');
   });
   $('btn-reload').addEventListener('click', reloadApp);
   $('btn-resume').addEventListener('click', () => {
     if (!activePort) return;
     activePort.postMessage({ type: 'receive', event: 'resume', payload: { away: 600_000 } });
-    showToast('已发送重新打开 (10 分钟)');
+    showToast('Reopened as after 10 minutes');
   });
   $('btn-clear-cache').addEventListener('click', async () => {
     await apiPost('/api/cache/clear', {}).catch(() => {});
-    showToast('已清空缓存');
+    showToast('Cache cleared');
   });
   $('login-done-btn').addEventListener('click', () => {
     apiPost('/api/login/resolve', { action: 'complete' }).catch(() => {});
@@ -543,9 +543,9 @@
     ].join('\n');
     try {
       await navigator.clipboard.writeText(text);
-      showToast('已复制错误报告');
+      showToast('Error report copied');
     } catch {
-      showToast('无法访问剪贴板');
+      showToast('No access to the clipboard');
     }
   });
 
@@ -645,7 +645,7 @@
   });
   evtSource.addEventListener('languages', e => renderLanguages(JSON.parse(e.data)));
   evtSource.addEventListener('reload', e => {
-    showToast(JSON.parse(e.data).language ? '语言已切换，正在重新打开…' : '文件已变更，正在刷新…');
+    showToast(JSON.parse(e.data).language ? 'Language changed, reopening…' : 'Files changed, reloading…');
     reloadApp();
   });
   evtSource.addEventListener('login-state', e => {

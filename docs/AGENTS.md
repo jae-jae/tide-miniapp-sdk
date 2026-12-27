@@ -9,7 +9,7 @@ All commands below assume the working directory is the mini app bundle folder co
 1. **Inspect the target site**: Fetch or open the site's main pages (home, list/category, search, detail, play/media) and record the exact URL patterns and DOM selectors or JSON endpoints. Verify media/API URLs respond cleanly.
 2. **Start from the template** with the SDK:
    ```bash
-   node sdk/bin/tideapp.mjs new my-app --id community.example.app --name "应用名称"
+   node sdk/bin/tideapp.mjs new my-app --id community.example.app --name "My App"
    ```
 3. **Write `tideapp.json`**: Set `format: 1`, `id` (3–100 chars `a-z 0-9 . -` with at least one `.`), `name` (1–30 chars), `version` (`x.y.z`), `entry` (default `index.html`), `hosts` (domain names only—no scheme, path, port, `*`, or IP; max 20; `example.com` covers subdomains), `capabilities` (`"player"` if using `tide.player`, `"login"` if using `tide.login` or site login cookies), `icon` (square PNG 180–1024 px), and `background` (`light` and `dark` hex). Keep unpacked package under 32 MB / 500 files (8 MB max per file).
 4. **Put every text in `i18n.json`**: UI copy, error messages, and the app's name and description, which `tideapp.json` refers to as `"$name"` and `"$about"`. Read them with `tide.t('key')`. Make the user's language the `default` (for example `zh-Hans` for Chinese users) and add the languages the user asks for; one language is fine. What the site itself sends stays as it is.
@@ -28,31 +28,31 @@ All commands below assume the working directory is the mini app bundle folder co
    node sdk/bin/tideapp.mjs pack my-app -o my-app.tideapp
    ```
    `pack` leaves out `AGENTS.md`, `CLAUDE.md`, `README.md` and `steps.json` at the top of the folder.
-8. **Try it on the phone** when the user gives you a dev mode address (`http://192.168.…:8787/…`; they turn it on in Tide: `更多 → 小程序 → 开发模式` → `复制给 AI`):
+8. **Try it on the phone** when the user gives you a dev mode address (`http://192.168.…:8787/…`; they turn it on in Tide: `More → Mini Apps → Dev Mode` → `Copy for AI`):
    ```bash
    node sdk/bin/tideapp.mjs push my-app --to <address> [--log 10]   # check, pack, install, open, print its log for a few seconds
    node sdk/bin/tideapp.mjs push my-app --to <address> --watch      # again after every change, until stopped: run it in the background
    node sdk/bin/tideapp.mjs shot --to <address> -o phone.png        # what the phone shows
    ```
    The first push (and one that asks for more sites or capabilities) waits up to 100 seconds for the user to agree on the phone: tell them before you run it. The log has all `console` output, uncaught errors and failed `tide.*` calls. Get everything right in the simulator first; the phone shows what only WebKit does. Dev mode works while Tide is open on the phone. Keep the address out of files and commits.
-9. **Hand off**: Tell the user the `.tideapp` file path and how to import it on iPhone/iPad (`更多 → 小程序 → 从文件导入`, or share/open the file in Tide).
-10. **Several mini apps, or automatic updates**: build a subscription, which the user adds once with a link (`更多 → 小程序 → 添加订阅链接`):
+9. **Hand off**: Tell the user the `.tideapp` file path and how to import it on iPhone/iPad (`More → Mini Apps → Import from Files`, or share/open the file in Tide).
+10. **Several mini apps, or automatic updates**: build a subscription, which the user adds once with a link (`More → Mini Apps → Add Subscription Link`):
    ```bash
-   node sdk/bin/tideapp.mjs feed app-one app-two --name "我的小程序" -o site
+   node sdk/bin/tideapp.mjs feed app-one app-two --name "My Mini Apps" -o site
    ```
    It writes one versioned package per app and `apps.json`; the whole folder goes to any https host (plain http works on a trusted home network, for example `python3 -m http.server` in that folder; Tide warns once when adding it, and updates it like an https one), and the link is the address of `apps.json`. Name every app each time you run it, raise `version` in `tideapp.json` for every change, and keep `id` the same. Upload only where the user asked you to: anyone with the link can download the files. The format is in `SPEC.md`, "Subscription".
 
 ### `steps.json` format for `tideapp run`
 Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in headless Chrome:
-- `tap`: `{ "tap": ".card" }` or `{ "tap": { "text": "收藏" } }`
-- `type`: `{ "type": { "selector": "input[type=search]", "text": "安全区" } }` or `{ "type": "安全区", "selector": "input[type=search]" }`
+- `tap`: `{ "tap": ".card" }` or `{ "tap": { "text": "Save" } }`
+- `type`: `{ "type": { "selector": "input[type=search]", "text": "safe area" } }` or `{ "type": "safe area", "selector": "input[type=search]" }`
 - `press`: `{ "press": "Enter" }`
 - `scroll`: `{ "scroll": { "selector": ".page", "y": 400 } }`
 - A loading skeleton must not match the selector a step waits for, or the screenshot shows the skeleton. The template marks skeletons with `ghost`: wait for `.card:not(.ghost)`.
 - `wait`: `{ "wait": 500 }`, `{ "wait": ".detail" }`, `{ "wait": { "selector": ".detail" } }`, or `{ "wait": { "player": "playing" } }`
 - `screenshot`: `{ "screenshot": "01-home.png" }`
 - `eval`: `{ "eval": "localStorage.getItem('saved')" }`
-- `expect`: `{ "expect": { "selector": ".card", "countMin": 1 } }`, `{ "expect": { "text": "已收藏" } }`, or `{ "expect": "window.ready === true" }` (retried for 5 s)
+- `expect`: `{ "expect": { "selector": ".card", "countMin": 1 } }`, `{ "expect": { "text": "Saved" } }`, or `{ "expect": "window.ready === true" }` (retried for 5 s)
 - `player`: `{ "player": "next" }` (`play`, `next`, `close`, `mute`)
 - `resume`: `{ "resume": { "away": 600000 } }` (fires `tide.app.onresume` with `away` in milliseconds)
 
