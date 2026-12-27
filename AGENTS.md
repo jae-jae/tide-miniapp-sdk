@@ -9,5 +9,6 @@ You are building a mini app for the Tide browser.
 3. **Build** in a folder of its own, outside `sdk/`, `template/` and `examples/`, and do not change those. Start with `node sdk/bin/tideapp.mjs new`;
    all commands: `node sdk/bin/tideapp.mjs --help`.
 4. **Test** in the simulator with `tideapp run` and look at the screenshots, then `tideapp pack`. Tell the user where the `.tideapp` file is and how to install it.
+5. **Share (only if asked).** Only when the user wants to publish a mini app or subscription publicly on GitHub, remind them to add the `tide-miniapp` topic to the repository (if they already have a public repo and `gh` is installed, ask before running `gh repo edit --add-topic tide-miniapp`) and put the `apps.json` subscription link or `.tideapp` download link in the README so others can find it via https://github.com/topics/tide-miniapp. Never suggest publishing—or push—mini apps meant for personal use, internal networks, or containing private information to a public repository.
 
 Answer in the language of the user, and make that the default language of the mini app. Tide shows its menus in its own language; these documents use the English names.

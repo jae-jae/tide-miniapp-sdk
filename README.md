@@ -21,6 +21,10 @@ Your computer needs [Node.js](https://nodejs.org) 22 or later and Chrome, Chromi
 - **As a file**: send the `.tideapp` file to your device, then open **More → Mini Apps → Import from Files** in Tide.
 - **Directly**: turn on **More → Mini Apps → Dev Mode** in Tide, tap **Copy for AI** and give the text to the agent. It can then install every change by itself, and read the log and the screen.
 
+## Discover and share
+
+Browse community-shared mini apps on GitHub under the [`tide-miniapp`](https://github.com/topics/tide-miniapp) topic. If you publish your own mini app or subscription publicly on GitHub, add the `tide-miniapp` topic to your repository and include the `apps.json` subscription link or `.tideapp` download link in the README so other Tide users can find and install it.
+
 ## What is inside
 
 | Path | Contents |

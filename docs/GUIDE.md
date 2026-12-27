@@ -59,6 +59,12 @@ To update, ask the agent to raise the version of the mini app, run the same comm
 - A version that asks for more websites or permissions waits for you.
 - Mini apps added to the subscription later are announced, and you decide.
 
+## Discover and share
+
+Browse mini apps shared by others on GitHub under the [`tide-miniapp`](https://github.com/topics/tide-miniapp) topic.
+
+If you publish your own mini app or subscription publicly on GitHub, add the `tide-miniapp` topic to your repository and include the `apps.json` subscription link or `.tideapp` download link in the README so other Tide users can find and install it. Keep personal or private mini apps out of public repositories.
+
 ## Permissions and data
 
 Before anything is installed or updated, Tide shows what the mini app asks for:

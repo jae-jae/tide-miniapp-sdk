@@ -41,6 +41,7 @@ All commands below assume the working directory is the mini app bundle folder co
    node sdk/bin/tideapp.mjs feed app-one app-two --name "My Mini Apps" -o site
    ```
    It writes one versioned package per app and `apps.json`; the whole folder goes to any https host (plain http works on a trusted home network, for example `python3 -m http.server` in that folder; Tide warns once when adding it, and updates it like an https one), and the link is the address of `apps.json`. Name every app each time you run it, raise `version` in `tideapp.json` for every change, and keep `id` the same. Upload only where the user asked you to: anyone with the link can download the files. The format is in `SPEC.md`, "Subscription".
+11. **Public sharing on GitHub (only if asked)**: Only when the user plans to publish a mini app or subscription publicly on GitHub for others, remind them to add the `tide-miniapp` topic to the repository—if they already have a public repo and `gh` CLI is installed, ask whether to run `gh repo edit --add-topic tide-miniapp`. Suggest putting the `apps.json` subscription link or a `.tideapp` download link in the repository README so other Tide users can find and install it via https://github.com/topics/tide-miniapp. Never suggest publishing—or push—mini apps meant for personal use, internal networks, or containing private information to a public repository.
 
 ### `steps.json` format for `tideapp run`
 Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in headless Chrome:
