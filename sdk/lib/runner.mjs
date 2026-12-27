@@ -449,6 +449,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     durationMs: Date.now() - startTime,
     steps: stepResults,
     calls: state.calls,
+    verificationCalls: state.verificationCalls,
     playerEvents: state.playerEvents,
     media: state.media,
     errors: pageErrors,
@@ -458,7 +459,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   const reportPath = path.join(outDir, 'report.json');
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
 
-  console.log(`Run [${report.theme}] ${ok ? 'PASSED' : 'FAILED'}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}. Report: ${reportPath}`);
+  console.log(`Run [${report.theme}] ${ok ? 'PASSED' : 'FAILED'}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
   if (!ok) {
     for (const s of stepResults.filter(x => !x.ok)) {
       console.error(`  Step #${s.index + 1} (${s.action}) failed: ${s.error}`);

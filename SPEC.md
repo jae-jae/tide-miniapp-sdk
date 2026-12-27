@@ -208,6 +208,8 @@ Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ 
 The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
 Calls are accepted only from the main frame of the mini app's own origin.
 The host keeps the last 200 log lines (page errors, failed calls, failed files) for "copy error report". While dev mode is on in Tide, a mini app pushed from a computer also reports `console.debug`, `log` and `info`, and the computer can read them (`tideapp push`).
+A check by a site is logged in Tide with the level `check`: a number for each request that met it and for each check, whether the page was shown, how it ended,
+and the status of the request sent again. Only the site's name is logged, no address and no cookie.
 Finding a video in an `embed`: 11 s, then one new attempt of 15 s, then `failed`. Found addresses are reused for at most one hour.
 A check by the site: one page per site at a time; calls that meet the check meanwhile wait for it, then each is sent once more. After the user has
 closed it, calls to that site fail with `verification` for 3 s without showing it again, so that calls that were already on their way do not open it once more. A mini app that is not on screen never shows it.

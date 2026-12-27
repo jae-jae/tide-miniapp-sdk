@@ -21,7 +21,7 @@ All commands below assume the working directory is the mini app bundle folder co
    node sdk/bin/tideapp.mjs run my-app --steps my-app/steps.json --out /tmp/out [--dark] [--lang zh-Hans]
    ```
    Look at every screenshot in the output folder (light and dark, and every language). Fix layout overlap, clipping, missing states, or contrast issues.
-   If a site needs a login or human verification (`cf-mitigated: challenge`) during development, `tideapp run` (headless) cannot open a window and will fail with `verification` (or `tide.login` will return `false`). Ask the user to run `node sdk/bin/tideapp.mjs login my-app <url>` in a visible Chrome window once; the SDK keeps the cookies in `~/.tideapp/chrome` (`TIDEAPP_PROFILE` overrides it) so subsequent `run` and `dev` sessions reuse them.
+   If a site needs a login or human verification (`cf-mitigated: challenge`) during development, `tideapp run` (headless) cannot open a window and will fail with `verification` (or `tide.login` will return `false`). Ask the user to run `node sdk/bin/tideapp.mjs login my-app <url>` in a visible Chrome window once; the SDK keeps the cookies in `~/.tideapp/chrome` (`TIDEAPP_PROFILE` overrides it) so subsequent `run` and `dev` sessions reuse them. Steps can pass although no data came: look at `N fetch call(s) returned verification` in the summary of `run` (`verificationCalls` in `report.json`).
 7. **Validate & package**:
    ```bash
    node sdk/bin/tideapp.mjs check my-app [--json]
@@ -34,7 +34,7 @@ All commands below assume the working directory is the mini app bundle folder co
    node sdk/bin/tideapp.mjs push my-app --to <address> --watch      # again after every change, until stopped: run it in the background
    node sdk/bin/tideapp.mjs shot --to <address> -o phone.png        # what the phone shows
    ```
-   The first push (and one that asks for more sites or capabilities) waits up to 100 seconds for the user to agree on the phone: tell them before you run it. The log has all `console` output, uncaught errors and failed `tide.*` calls. Get everything right in the simulator first; the phone shows what only WebKit does. Dev mode works while Tide is open on the phone. Keep the address out of files and commits.
+   The first push (and one that asks for more sites or capabilities) waits up to 100 seconds for the user to agree on the phone: tell them before you run it. The log has all `console` output, uncaught errors and failed `tide.*` calls; `[check]` lines tell how a site's check for a person went (requests that share one check name the same number). Get everything right in the simulator first; the phone shows what only WebKit does. Dev mode works while Tide is open on the phone. Keep the address out of files and commits.
 9. **Hand off**: Tell the user the `.tideapp` file path and how to import it on iPhone/iPad (`More → Mini Apps → Import from Files`, or share/open the file in Tide).
 10. **Several mini apps, or automatic updates**: build a subscription, which the user adds once with a link (`More → Mini Apps → Add Subscription Link`):
    ```bash

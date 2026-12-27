@@ -66,7 +66,7 @@ Plays a list of steps in headless Chrome with real mouse and keyboard events, an
 node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/out --both
 ```
 
-`--light` is the default; `--dark` and `--both` are the others (`--both` writes to `<out>/light` and `<out>/dark`). `--lang` sets the language. A headless run cannot show a login window: the report then tells you which `tideapp login` command to run. A failed step or an uncaught error of the page gives an error code. If a test causes errors on purpose, write `{ "allowErrors": true, "steps": [...] }`.
+`--light` is the default; `--dark` and `--both` are the others (`--both` writes to `<out>/light` and `<out>/dark`). `--lang` sets the language. A headless run cannot show a login window: the report then tells you which `tideapp login` command to run. The summary says how many `tide.fetch` calls returned `verification` (`verificationCalls` in `report.json`), in each theme; it does not change whether the run passes. A failed step or an uncaught error of the page gives an error code. If a test causes errors on purpose, write `{ "allowErrors": true, "steps": [...] }`.
 
 | Step | Example |
 |---|---|
@@ -93,3 +93,14 @@ node sdk/bin/tideapp.mjs shot --to http://192.168.1.20:8787/abcd… -o phone.png
 ```
 
 The first push has to be allowed on the phone, and so does one that asks for more sites or permissions. Tide has to stay open, on the same network as the computer. The address also works with `curl`: open it to read how.
+
+Lines marked `[check]` follow a site's check for a person, with a number for each request and each check:
+
+```text
+[check] request 1: GET site.example answered 403 and asks for a check
+[check] request 1: waits for check 1
+[check] check 1: opened site.example
+[check] check 1: shown to the user
+[check] check 1: passed after 8120 ms
+[check] request 1: sent again, 200 after 310 ms, cf_clearance present
+```

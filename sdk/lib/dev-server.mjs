@@ -200,7 +200,9 @@ export async function startSimulatorServer({
     if (media.length > 100) media.shift();
   }
 
+  let verificationCalls = 0; // `calls` keeps only the last 200
   function addCall(entry) {
+    if (entry.op === 'fetch' && entry.code === 'verification') verificationCalls += 1;
     calls.push(entry);
     if (calls.length > 200) calls.shift();
     broadcastSse('call', entry);
@@ -948,7 +950,7 @@ export async function startSimulatorServer({
     shellOrigin,
     apiToken,
     registerMediaSource,
-    getState: () => ({ manifest, locale, calls: [...calls], logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
+    getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
     async close() {
       clearTimeout(reloadTimer);
       try { watcher?.close(); } catch {}
