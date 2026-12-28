@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { launchHeadlessChrome } from './chrome.mjs';
 import { startSimulatorServer } from './dev-server.mjs';
+import { chromeArgsFor, describeOriginMap, routeChrome } from './origin-map.mjs';
+import { SCREEN_SIZES } from './screen-size.mjs';
 
 const KEY_DEFS = {
   Enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
@@ -25,7 +27,7 @@ function normalizeStep(raw) {
     throw new Error('Step must be an object.');
   }
   if (raw.action) return raw;
-  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume']) {
+  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login']) {
     if (key in raw) {
       const { [key]: val, ...rest } = raw;
       if (val && typeof val === 'object' && !Array.isArray(val)) {
@@ -61,7 +63,10 @@ async function dispatchMouseTap(client, shellSessionId, x, y) {
   await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, shellSessionId);
 }
 
-export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, lang = undefined, profileDir = undefined, testOriginMap = null } = {}) {
+/** Wide enough for the phone beside the log, high enough for the phone and what Chrome takes from the height of a window. */
+const windowFor = size => `${Math.max(1280, size.width + 456)},${Math.max(1024, size.height + 200)}`;
+
+export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, lang = undefined, size = SCREEN_SIZES.default, profileDir = undefined, testOriginMap = null } = {}) {
   if (!fs.existsSync(stepsFile)) {
     throw new Error(`Steps file not found: ${stepsFile}`);
   }
@@ -87,6 +92,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     headless: true,
     profileDir,
     testOriginMap,
+    size,
   });
   const cdpErrors = [];
   let chrome = null;
@@ -97,12 +103,14 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
+  process.once('SIGHUP', onSignal);
 
   const stepResults = [];
   let allStepsPassed = true;
 
   try {
-    chrome = await launchHeadlessChrome({ windowSize: '1280,1024' });
+    chrome = await launchHeadlessChrome({ windowSize: windowFor(size), extraArgs: chromeArgsFor(testOriginMap) });
+    await routeChrome(chrome, testOriginMap);
     const { targetId } = await chrome.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId: shellSessionId } = await chrome.send('Target.attachToTarget', {
       targetId,
@@ -389,6 +397,9 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
           if (!val) {
             throw new Error(step.message || `Expectation falsy: ${expr}`);
           }
+        } else if (step.action === 'login') {
+          if (typeof step.value !== 'boolean') throw new Error('A login step is true or false: { "login": true }');
+          srv.setNextLogin(step.value);
         } else if (step.action === 'resume') {
           const away = Number(step.away ?? (typeof step.value === 'number' ? step.value : 600_000));
           if (!Number.isFinite(away) || away < 0) {
@@ -421,6 +432,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
+    process.off('SIGHUP', onSignal);
     if (chrome) {
       await chrome.close().catch(() => {});
     }
@@ -438,6 +450,9 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     ok,
     theme: dark ? 'dark' : 'light',
     lang: state.locale,
+    size: { width: size.width, height: size.height },
+    // Not the real site: where the requests went instead.
+    mocked: testOriginMap,
     allowErrors,
     app: {
       id: state.manifest?.id || '',
@@ -459,7 +474,9 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   const reportPath = path.join(outDir, 'report.json');
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
 
-  console.log(`Run [${report.theme}] ${ok ? 'PASSED' : 'FAILED'}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
+  const screen = size === SCREEN_SIZES.default ? '' : `, ${size.width}×${size.height}`;
+  console.log(`Run [${report.theme}${screen}] ${ok ? 'PASSED' : 'FAILED'}${testOriginMap ? ' with mock data' : ''}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
+  if (testOriginMap) console.log(`  Mock data: ${describeOriginMap(testOriginMap)}. This run says nothing about the real site.`);
   if (!ok) {
     for (const s of stepResults.filter(x => !x.ok)) {
       console.error(`  Step #${s.index + 1} (${s.action}) failed: ${s.error}`);
@@ -481,16 +498,16 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   return ok ? 0 : 1;
 }
 
-export async function runThemesCommand({ dir, stepsFile, outDir, themes = ['light'], lang = undefined, profileDir = undefined, testOriginMap = null } = {}) {
+export async function runThemesCommand({ dir, stepsFile, outDir, themes = ['light'], lang = undefined, size = undefined, profileDir = undefined, testOriginMap = null } = {}) {
   if (themes.length === 1) {
-    return runStepsCommand({ dir, stepsFile, outDir, dark: themes[0] === 'dark', lang, profileDir, testOriginMap });
+    return runStepsCommand({ dir, stepsFile, outDir, dark: themes[0] === 'dark', lang, size, profileDir, testOriginMap });
   }
   fs.mkdirSync(outDir, { recursive: true });
   const results = {};
   let allOk = true;
   for (const theme of themes) {
     const subOut = path.join(outDir, theme);
-    const code = await runStepsCommand({ dir, stepsFile, outDir: subOut, dark: theme === 'dark', lang, profileDir, testOriginMap });
+    const code = await runStepsCommand({ dir, stepsFile, outDir: subOut, dark: theme === 'dark', lang, size, profileDir, testOriginMap });
     if (code !== 0) allOk = false;
     try {
       results[theme] = JSON.parse(fs.readFileSync(path.join(subOut, 'report.json'), 'utf8'));
@@ -499,6 +516,6 @@ export async function runThemesCommand({ dir, stepsFile, outDir, themes = ['ligh
     }
   }
   const combinedPath = path.join(outDir, 'report.json');
-  fs.writeFileSync(combinedPath, JSON.stringify({ ok: allOk, ...results }, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(combinedPath, JSON.stringify({ ok: allOk, mocked: testOriginMap, ...results }, null, 2) + '\n', 'utf8');
   return allOk ? 0 : 1;
 }

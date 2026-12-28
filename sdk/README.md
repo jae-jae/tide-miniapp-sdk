@@ -48,7 +48,35 @@ node sdk/bin/tideapp.mjs dev ./my-app --open
 node sdk/bin/tideapp.mjs dev ./my-app --port 4173 --dark --lang en
 ```
 
-Without `--lang` it uses the default language of `i18n.json`.
+Without `--lang` it uses the default language of `i18n.json`. When a site wants to check that a person is there, `dev` says so in the terminal and in the log, each time: pass the check in the Chrome window it opened, or the request waits.
+
+## Screen sizes (`--size`)
+
+`dev` and `run` show the screen of an iPhone 17 Pro. `--size` takes another one:
+
+| `--size` | Points | Stands for |
+|---|---|---|
+| `narrow` | 320×693 | an iPhone set to larger text (Display Zoom); as narrow as the smallest window on an iPad |
+| `small` | 375×667 | iPhone SE |
+| `default` | 402×874 | iPhone 17 Pro |
+| `large` | 440×956 | iPhone 17 Pro Max |
+| `744x1133` | any width and height from 240 to 2000 | |
+
+```bash
+node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/narrow --size narrow --both
+```
+
+Run `narrow` at least once: titles beside the menu, rows of buttons and long words break there first. Only the size changes. The status bar and the safe area at the bottom stay those of an iPhone without a home button, also for `small`, where a real iPhone SE has less of both.
+
+## Mock data (`--map`)
+
+`dev` and `run` can ask a server on this computer instead of a site, subdomains included:
+
+```bash
+node sdk/bin/tideapp.mjs run ./my-app --steps ./mock-steps.json --out /tmp/out --map site.example=http://127.0.0.1:4000
+```
+
+Repeat it for more sites. The mini app sees no difference and needs the same `hosts`. A new, empty profile is used and deleted afterwards, whatever `TIDEAPP_PROFILE` says, so the mock server never sees or changes your logins. In `dev`, pictures (`<img>`) still come from the real site, as your own browser loads them. The rules, and a complete mock server with a login, a check for humans and a 429, are in [docs/MOCK.md](../docs/MOCK.md).
 
 ## Log in or pass a check (`login`)
 
@@ -58,12 +86,16 @@ Opens a visible Chrome window to log in to a site or to pass its check for human
 node sdk/bin/tideapp.mjs login ./my-app https://site.example/login [--until https://site.example/me]
 ```
 
-`dev` and `run` use a login afterwards. The pass of a check for humans may not work again: it expires, and many sites accept it only from the browser that passed it. When `dev` meets a check, it opens a window, and if the site refuses the simulator after that, sends the requests to it from this window. The window stays open until `dev` ends; when you close it, the next check opens a new one. `run` cannot do that. The message of a `verification` error tells what happened:
+`dev` and `run` use a login afterwards. The pass of a check for humans may not work again: it expires, and many sites accept it only from the browser that passed it. When `dev` meets a check, it opens a window, and if the site refuses the simulator after that, sends the requests to it from this window. The window stays open until `dev` ends; when you close it, the next check opens a new one. `run` cannot do that.
+
+`login` stops at once when another `dev` or `run` uses the profile with a Chrome that has no window, as nobody could see the page: end the command it names, then try again.
+
+The message of a `verification` error tells what happened:
 
 | Message | What to do |
 |---|---|
 | the check has not been passed yet | run the `tideapp login` command it shows |
-| the site refused the pass | pass the check again; if it is refused again, the site does not accept the simulator: test on a phone in dev mode (`push`) |
+| the site refused the pass | pass the check again; if it is refused again, the site does not accept the simulator: test with mock data (`--map`) or on a phone in dev mode (`push`) |
 | the check was passed, but the request in the page of Chrome failed | read the reason at its end |
 
 ## Automated run (`run`)
@@ -74,7 +106,7 @@ Plays a list of steps in headless Chrome with real mouse and keyboard events, an
 node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/out --both
 ```
 
-`--light` is the default; `--dark` and `--both` are the others (`--both` writes to `<out>/light` and `<out>/dark`). `--lang` sets the language. A headless run cannot show a login window: the report then tells you which `tideapp login` command to run. The summary says how many `tide.fetch` calls returned `verification` (`verificationCalls` in `report.json`), in each theme; it does not change whether the run passes. A failed step or an uncaught error of the page gives an error code. If a test causes errors on purpose, write `{ "allowErrors": true, "steps": [...] }`.
+`--light` is the default; `--dark` and `--both` are the others (`--both` writes to `<out>/light` and `<out>/dark`). `--lang` sets the language. A headless run cannot show a login window: the report then tells you which `tideapp login` command to run. The summary says how many `tide.fetch` calls returned `verification` (`verificationCalls` in `report.json`), in each theme; it does not change whether the run passes. With `--map` it says `with mock data`, and `mocked` in `report.json` names the servers. A failed step or an uncaught error of the page gives an error code. If a test causes errors on purpose, write `{ "allowErrors": true, "steps": [...] }`.
 
 | Step | Example |
 |---|---|
@@ -88,6 +120,7 @@ node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/out
 | `expect` | `{ "expect": "document.querySelectorAll('.card').length > 0" }` |
 | `player` | `{ "player": "next" }` (also `play`, `close`, `mute`) |
 | `resume` | `{ "resume": { "away": 600000 } }` (calls `tide.app.onresume`) |
+| `login` | `{ "login": true }` (what the next `tide.login` answers; `false` without it) |
 
 ## On the phone (`push`, `log`, `shot`)
 

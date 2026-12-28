@@ -1,14 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { connectToChrome, launchHeadlessChrome, launchVisibleChrome } from './chrome.mjs';
 import {
   CHALLENGE_COOKIE_NAMES,
-  extractSetCookieHeaders,
   filterCookiesForUrl,
-  formatCookieHeader,
   parseSetCookieHeader,
 } from './cookies.mjs';
+import { chromeArgsFor, routeChrome } from './origin-map.mjs';
 
 export function resolveProfileDir(override) {
   const raw = override || process.env.TIDEAPP_PROFILE;
@@ -96,75 +96,16 @@ export function isChallengeResponse(status, headers) {
   return val.toLowerCase().split(',').map(s => s.trim()).includes('challenge');
 }
 
-async function installTestOriginBridge(client, sessionId, testOriginMap, browserContextId) {
-  if (!testOriginMap || Object.keys(testOriginMap).length === 0) return () => {};
-  await client.send('Fetch.enable', {
-    patterns: [{ urlPattern: '*', requestStage: 'Request' }],
-  }, sessionId);
-
-  return client.on('Fetch.requestPaused', async (params, evtSessionId) => {
-    if (evtSessionId !== sessionId) return;
-    const reqUrl = params.request?.url;
-    let parsed;
-    try {
-      parsed = new URL(reqUrl);
-    } catch {
-      await client.send('Fetch.continueRequest', { requestId: params.requestId }, sessionId).catch(() => {});
-      return;
-    }
-
-    const mappedOrigin = testOriginMap[parsed.hostname];
-    if (!mappedOrigin) {
-      await client.send('Fetch.continueRequest', { requestId: params.requestId }, sessionId).catch(() => {});
-      return;
-    }
-
-    try {
-      const targetUrl = new URL(parsed.pathname + parsed.search, mappedOrigin).href;
-      const reqHeaders = { ...(params.request.headers || {}) };
-      delete reqHeaders.Host;
-      delete reqHeaders.host;
-
-      const { cookies } = await client.send('Storage.getCookies', { browserContextId }, undefined).catch(() => ({ cookies: [] }));
-      const matching = filterCookiesForUrl(cookies || [], parsed);
-      if (matching.length > 0) {
-        reqHeaders.Cookie = formatCookieHeader(matching);
-      }
-
-      const method = params.request.method || 'GET';
-      const body = params.request.postData && method !== 'GET' && method !== 'HEAD'
-        ? params.request.postData
-        : undefined;
-
-      const res = await fetch(targetUrl, {
-        method,
-        headers: reqHeaders,
-        body,
-        redirect: 'manual',
-      });
-      const buf = Buffer.from(await res.arrayBuffer());
-      const responseHeaders = [];
-      for (const sc of extractSetCookieHeaders(res.headers)) {
-        responseHeaders.push({ name: 'Set-Cookie', value: sc });
-      }
-      for (const [k, v] of res.headers.entries()) {
-        if (k.toLowerCase() === 'set-cookie') continue;
-        if (k.toLowerCase() === 'content-encoding' || k.toLowerCase() === 'transfer-encoding') continue;
-        responseHeaders.push({ name: k, value: v });
-      }
-      await client.send('Fetch.fulfillRequest', {
-        requestId: params.requestId,
-        responseCode: res.status,
-        responseHeaders,
-        body: buf.toString('base64'),
-      }, sessionId).catch(() => {});
-    } catch {
-      await client.send('Fetch.failRequest', {
-        requestId: params.requestId,
-        errorReason: 'Failed',
-      }, sessionId).catch(() => {});
-    }
-  });
+/** The command that started the Chrome of a profile, for people: `node …/tideapp.mjs dev ./app (process 123)`. */
+function describeOwner(profileDir) {
+  try {
+    const chrome = fs.readlinkSync(path.join(profileDir, 'SingletonLock')).match(/-(\d+)$/)[1];
+    const ps = (field, pid) => execFileSync('ps', ['-o', `${field}=`, '-p', pid], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const owner = ps('ppid', chrome);
+    return Number(owner) > 1 ? `${ps('command', owner)} (process ${owner})` : `the Chrome that is left over (process ${chrome})`;
+  } catch {
+    return 'the `tideapp dev` or `tideapp run` that uses it';
+  }
 }
 
 const BLANK_PAGES = new Set(['', 'about:blank', 'chrome://newtab/', 'chrome://new-tab-page/', 'edge://newtab/']);
@@ -408,6 +349,8 @@ export class ProfileSession {
     this._opening = 0;
     this._ended = false;
     this._touched = false;
+    /** The pages with cookies of their own: the browser context of each target. */
+    this._contexts = new Map();
   }
 
   _hasPersistedCookies() {
@@ -432,6 +375,7 @@ export class ProfileSession {
       await this._dropClient();
       const client = await this._connect(visible);
       this._client = client;
+      await routeChrome(client, this.testOriginMap, { cookies: frameId => this._contexts.get(frameId) });
       // Without this Chrome does not tell when a tab is closed.
       await client.send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
       client.on('Target.targetDestroyed', () => this._quitIfIdle(client));
@@ -451,24 +395,35 @@ export class ProfileSession {
     const lockState = inspectAndCleanLock(this.profileDir);
     this._isVisible = visible;
 
-    if (this._chromeFactory) return this._chromeFactory({ profileDir: this.profileDir, visible });
+    const extraArgs = chromeArgsFor(this.testOriginMap);
+    if (this._chromeFactory) return this._chromeFactory({ profileDir: this.profileDir, visible, extraArgs });
 
     if (lockState === 'alive') {
       const wsUrl = readDevToolsWsUrl(this.profileDir);
+      let isHidden = false;
       if (wsUrl) {
         try {
           const existing = await connectToChrome(wsUrl, { userDataDir: this.profileDir, timeoutMs: 3000 });
-          await existing.send('Browser.getVersion', {}, undefined, { timeoutMs: 3000 });
-          this._isVisible = true;
-          return existing;
+          const { userAgent } = await existing.send('Browser.getVersion', {}, undefined, { timeoutMs: 3000 });
+          isHidden = /headless/i.test(userAgent);
+          if (!isHidden || !visible) {
+            this._isVisible = !isHidden;
+            return existing;
+          }
+          await existing.close();
         } catch {}
+      }
+      if (isHidden) {
+        // Nobody would see a page opened there, and the command would wait forever.
+        throw new Error(`Chrome already runs without a window for the profile ${this.profileDir}, so the page cannot be shown. `
+          + `Stop this command, then try again: ${describeOwner(this.profileDir)}`);
       }
       throw new Error(`Another Chrome instance is already using profile ${this.profileDir}. Close that window and try again.`);
     }
 
     return visible
-      ? launchVisibleChrome({ userDataDir: this.profileDir, windowSize: '460,840' })
-      : launchHeadlessChrome({ userDataDir: this.profileDir });
+      ? launchVisibleChrome({ userDataDir: this.profileDir, windowSize: '460,840', extraArgs })
+      : launchHeadlessChrome({ userDataDir: this.profileDir, extraArgs });
   }
 
   /** On a Mac, Chrome goes on without windows. One that the SDK started ends with its last tab; the blank one of the start does not count. */
@@ -507,7 +462,7 @@ export class ProfileSession {
     return tab;
   }
 
-  async _attachTab(client, targetId, { network = false, browserContextId } = {}) {
+  async _attachTab(client, targetId, { network = false } = {}) {
     const tab = new Tab(client, targetId, async gone => {
       this._tabs.delete(gone);
       await this._quitIfIdle(client);
@@ -518,7 +473,6 @@ export class ProfileSession {
       tab.sessionId = sessionId;
       await tab.send('Page.enable');
       if (network) await tab.send('Network.enable');
-      tab._listen(await installTestOriginBridge(client, sessionId, this.testOriginMap, browserContextId));
       return tab;
     } catch (err) {
       const wasClosed = tab.isClosed;
@@ -668,9 +622,13 @@ export class ProfileSession {
     try {
       const { targetId } = await client.send('Target.createTarget', { url: 'about:blank', browserContextId, hidden: true })
         .catch(() => client.send('Target.createTarget', { url: 'about:blank', browserContextId }));
-      const tab = await this._attachTab(client, targetId, { browserContextId });
+      this._contexts.set(targetId, browserContextId);
+      const tab = await this._attachTab(client, targetId);
       owner.closed.then(() => tab.close());
-      tab.closed.then(dispose);
+      tab.closed.then(() => {
+        this._contexts.delete(targetId);
+        return dispose();
+      });
       return Object.assign(new RequestPage(tab), { browserContextId });
     } catch (err) {
       await dispose();

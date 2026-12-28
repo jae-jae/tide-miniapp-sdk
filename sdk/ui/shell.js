@@ -106,6 +106,7 @@
     const chips = [];
     for (const h of manifest.hosts || []) chips.push(`host: ${h}`);
     for (const c of manifest.capabilities || []) chips.push(`cap: ${c}`);
+    for (const [site, origin] of Object.entries(config.mocked || {})) chips.push(`mock data: ${site} → ${origin}`);
     $('meta-hosts').innerHTML = chips.map(c => `<span class="chip">${escapeHtml(c)}</span>`).join('');
     $('menu-meta').textContent = `${manifest.name || ''} ${manifest.version || ''} · ${(manifest.hosts || []).join(', ') || 'No network access'}`;
     applyTheme();

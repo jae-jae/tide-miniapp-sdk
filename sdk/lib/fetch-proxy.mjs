@@ -4,6 +4,7 @@ import {
   formatCookieHeader,
 } from './cookies.mjs';
 import { hostMatchesAny, hostMatchesRule } from './manifest.mjs';
+import { mappedAddress, mappedHeaders } from './origin-map.mjs';
 import { isChallengeResponse } from './profile.mjs';
 
 export const FETCH_MAX_BYTES = 8 * 1024 * 1024;
@@ -92,7 +93,9 @@ function siteKeyForUrl(hostname, allowedHosts) {
  * a site that refuses the simulator although the check was passed gets its requests from there (`needed`).
  */
 export class ChallengeCoordinator {
-  constructor() {
+  /** `onWait` hears of every check that waits for the user: `{ siteKey, url, again }`, `again` when its window is already open. */
+  constructor({ onWait = () => {} } = {}) {
+    this._onWait = onWait;
     this._sites = new Map();
     this._ended = false;
   }
@@ -139,6 +142,7 @@ export class ChallengeCoordinator {
 
     st.inflight = (async () => {
       try {
+        this._onWait({ siteKey, url, again: Boolean(st.page) });
         if (st.page) {
           await st.page.check(url);
           st.page.passes++;
@@ -239,8 +243,8 @@ function untilAborted(signal, promise) {
 
 /**
  * Executes a `tide.fetch` call following every rule in MiniApps/SPEC.md.
- * `testOriginMap` is strictly for offline unit tests to route declared https:// hosts to local http://127.0.0.1:<port> servers
- * AFTER all spec policy checks have been enforced on the logical URL.
+ * `testOriginMap` (`--map`, see origin-map.mjs) sends requests to a local server AFTER all spec policy checks have been enforced on
+ * the logical URL. `mocked` says that the profile is a temporary one, where `tideapp login` changes nothing.
  */
 export async function executeTideFetch(options, manifest, internal = {}) {
   const allowedHosts = Array.isArray(manifest?.hosts) ? manifest.hosts : [];
@@ -344,11 +348,12 @@ export async function executeTideFetch(options, manifest, internal = {}) {
   // As in Tide, only the address of a GET request can be opened to show the check.
   const checkUrl = () => requestedMethod === 'GET' ? currentUrl.href : `${currentUrl.origin}/`;
 
-  const refusedMessage = () =>
-    `${currentUrl.hostname} refused the pass of its verification and asks again (${currentUrl.href}). The pass may have expired, `
+  const refusedMessage = () => internal.mocked
+    ? `${currentUrl.hostname} asks for a check for a person: this is what the server of --map answered (${currentUrl.href}).`
+    : `${currentUrl.hostname} refused the pass of its verification and asks again (${currentUrl.href}). The pass may have expired, `
     + 'or the site does not accept the simulator. '
-    + (headless ? `Pass the check again with: tideapp login "${appDir}" "${checkUrl()}". If that does not help, test` : 'Try again, or test')
-    + ' on a phone in dev mode: tideapp push.';
+    + (headless ? `Pass the check again with: tideapp login "${appDir}" "${checkUrl()}". If that does not help, test with data of your own (tideapp run --map) or` : 'Try again, or test')
+    + ' on a phone in dev mode (tideapp push).';
 
   /** Has the user pass the check, which does not count as time of the request. Once per site: a second refusal is an answer. */
   const askForCheck = async after => {
@@ -434,13 +439,12 @@ export async function executeTideFetch(options, manifest, internal = {}) {
         sentPass = matched.some(cookie => cookie.name === 'cf_clearance');
       }
 
-      const transportUrl = testOriginMap?.[currentUrl.hostname]
-        ? new URL(currentUrl.pathname + currentUrl.search, testOriginMap[currentUrl.hostname]).href
-        : currentUrl.href;
+      const mapped = mappedAddress(testOriginMap, currentUrl);
+      if (mapped) Object.assign(hopHeaders, mappedHeaders(currentUrl));
 
       let res;
       try {
-        res = await fetchFn(transportUrl, {
+        res = await fetchFn(mapped ?? currentUrl.href, {
           method,
           headers: hopHeaders,
           body: method === 'GET' || method === 'HEAD' ? undefined : body,
@@ -467,7 +471,7 @@ export async function executeTideFetch(options, manifest, internal = {}) {
         await res.body?.cancel?.().catch(() => {});
 
         if (headless || !openChallenge) {
-          throw new TideFetchError('verification', sentPass
+          throw new TideFetchError('verification', sentPass || internal.mocked
             ? refusedMessage()
             : `${currentUrl.hostname} wants to check that a person is there, and the check has not been passed yet. Run: tideapp login "${appDir}" "${checkUrl()}"`);
         }

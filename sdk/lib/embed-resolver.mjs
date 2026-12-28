@@ -1,4 +1,5 @@
 import { launchHeadlessChrome } from './chrome.mjs';
+import { chromeArgsFor, routeChrome } from './origin-map.mjs';
 
 const CACHE_TTL_MS = 3600 * 1000;
 const FIRST_ATTEMPT_MS = 11_000;
@@ -10,7 +11,8 @@ function escapeAttr(str) {
 }
 
 export class EmbedResolver {
-  constructor() {
+  constructor({ originMap = null } = {}) {
+    this._originMap = originMap;
     this._cache = new Map();
     this._inflight = new Map();
     this._clientPromise = null;
@@ -18,7 +20,11 @@ export class EmbedResolver {
 
   async _getClient() {
     if (!this._clientPromise) {
-      this._clientPromise = launchHeadlessChrome().catch(err => {
+      this._clientPromise = (async () => {
+        const client = await launchHeadlessChrome({ extraArgs: chromeArgsFor(this._originMap) });
+        await routeChrome(client, this._originMap);
+        return client;
+      })().catch(err => {
         this._clientPromise = null;
         throw err;
       });

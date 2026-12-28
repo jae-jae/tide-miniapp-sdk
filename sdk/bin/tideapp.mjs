@@ -4,6 +4,8 @@ import path from 'node:path';
 import { checkPackage } from '../lib/manifest.mjs';
 import { packPackage } from '../lib/pack.mjs';
 import { buildFeed } from '../lib/feed.mjs';
+import { parseOriginMap } from '../lib/origin-map.mjs';
+import { parseScreenSize } from '../lib/screen-size.mjs';
 import { scaffoldApp } from '../lib/templates.mjs';
 
 function printHelp() {
@@ -15,10 +17,11 @@ Usage:
   tideapp pack <dir> [-o file.tideapp]        Validate and package into a .tideapp ZIP
   tideapp feed <dir|file.tideapp…> --name <name> -o <outDir>
                                               Package several mini apps and write the subscription list
-  tideapp dev <dir> [--port N] [--dark] [--lang <language>] [--open]
+  tideapp dev <dir> [--port N] [--dark] [--lang <language>] [--size <size>] [--map <site>=<server>] [--open]
                                               Start simulator dev server
   tideapp login <dir> <url> [--until <url>]   Open visible Chrome with SDK profile for login or site check
   tideapp run <dir> --steps <file> --out <dir> [--light|--dark|--both] [--lang <language>]
+              [--size <size>] [--map <site>=<server>]
                                               Run automated steps in headless Chrome
   tideapp push <dir|file.tideapp> --to <address> [--watch] [--log <seconds>]
                                               Install and open it on a phone in dev mode, then print its log
@@ -26,12 +29,19 @@ Usage:
   tideapp shot --to <address> [-o file.png]   Take a picture of it on the phone
   <address> is in Tide: More → Mini Apps → Dev Mode. TIDEAPP_DEVICE can hold it instead of --to
   --lang is what Tide would be shown in (zh-Hans, en); without it the default language of i18n.json
+  --size is narrow (320x693), small (375x667), default (402x874), large (440x956) or any <width>x<height>
+  --map answers a site and its subdomains from a server on this computer, such as site.example=http://127.0.0.1:4000;
+  repeat it for more sites. It takes a temporary profile without your logins. See docs/MOCK.md
 `);
 }
 
 function parseFlags(args) {
   const positionals = [];
   const flags = {};
+  const set = (key, value) => {
+    if (key === 'map') (flags.map ??= []).push(value);
+    else flags[key] = value;
+  };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') {
@@ -41,14 +51,14 @@ function parseFlags(args) {
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       if (eq !== -1) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        set(arg.slice(2, eq), arg.slice(eq + 1));
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
         if (['json', 'dark', 'light', 'both', 'open', 'help', 'watch'].includes(key) || !next || next.startsWith('-')) {
-          flags[key] = true;
+          set(key, true);
         } else {
-          flags[key] = next;
+          set(key, next);
           i++;
         }
       }
@@ -103,6 +113,15 @@ async function main() {
   if (flags.help) {
     printHelp();
     process.exit(0);
+  }
+
+  let simulated = {};
+  try {
+    if ((flags.map || flags.size !== undefined) && cmd !== 'dev' && cmd !== 'run') throw new Error('--map and --size only work with dev and run.');
+    simulated = { testOriginMap: parseOriginMap(flags.map), size: parseScreenSize(flags.size) };
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(2);
   }
 
   if (cmd === 'new') {
@@ -195,7 +214,7 @@ async function main() {
   if (cmd === 'dev') {
     const dir = positionals[0];
     if (!dir) {
-      console.error('Usage: tideapp dev <dir> [--port <port>] [--dark] [--open]');
+      console.error('Usage: tideapp dev <dir> [--port <port>] [--dark] [--size <size>] [--map <site>=<server>] [--open]');
       process.exit(2);
     }
     const { startDevCommand } = await import('../lib/dev-server.mjs');
@@ -205,6 +224,7 @@ async function main() {
       dark: Boolean(flags.dark),
       open: Boolean(flags.open),
       lang: typeof flags.lang === 'string' ? flags.lang : undefined,
+      ...simulated,
     });
     return;
   }
@@ -221,6 +241,9 @@ async function main() {
       dir,
       url,
       until: typeof flags.until === 'string' ? flags.until : null,
+    }).catch(err => {
+      console.error(`Error: ${err.message}`);
+      return 1;
     });
     process.exit(code);
   }
@@ -230,7 +253,7 @@ async function main() {
     const stepsFile = typeof flags.steps === 'string' ? flags.steps : '';
     const outDir = typeof flags.out === 'string' ? flags.out : '';
     if (!dir || !stepsFile || !outDir) {
-      console.error('Usage: tideapp run <dir> --steps <steps.json> --out <outDir> [--dark]');
+      console.error('Usage: tideapp run <dir> --steps <steps.json> --out <outDir> [--dark] [--size <size>] [--map <site>=<server>]');
       process.exit(2);
     }
     const { runThemesCommand } = await import('../lib/runner.mjs');
@@ -246,6 +269,7 @@ async function main() {
       outDir: path.resolve(outDir),
       themes,
       lang: typeof flags.lang === 'string' ? flags.lang : undefined,
+      ...simulated,
     });
     process.exit(code);
   }

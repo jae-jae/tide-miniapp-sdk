@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { EmbedResolver } from './embed-resolver.mjs';
@@ -13,7 +14,9 @@ import {
   validateFetchUrlPolicy,
 } from './fetch-proxy.mjs';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls.mjs';
+import { describeOriginMap, fetchThroughMap } from './origin-map.mjs';
 import { ProfileSession } from './profile.mjs';
+import { playerHeight, SCREEN_SIZES } from './screen-size.mjs';
 import { classifyArchivePath } from './zip.mjs';
 import { I18N_FILE, checkI18n, isLanguageTag, localizeManifest, textsFor } from './i18n.mjs';
 
@@ -119,6 +122,21 @@ function resolveUiDir() {
   return path.resolve(import.meta.dirname, '../ui');
 }
 
+/**
+ * A profile for mock data only, gone when the simulator ends. In the real one the mock server would get the user's logins,
+ * and what it sets would replace them.
+ */
+function createTemporaryProfile() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tideapp-mock-'));
+  const remove = () => {
+    process.off('exit', remove);
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }); } catch {}
+  };
+  process.on('exit', remove);
+  return { dir, remove };
+}
+
+/** `testOriginMap` is what `--map` gave. It takes a temporary profile, whatever TIDEAPP_PROFILE says; only `profileDir` changes that. */
 export async function startSimulatorServer({
   dir,
   port = 0,
@@ -129,6 +147,8 @@ export async function startSimulatorServer({
   headless = false,
   profileDir = undefined,
   testOriginMap = null,
+  size = SCREEN_SIZES.default,
+  onWait = () => {},
 } = {}) {
   const appDir = path.resolve(dir);
   const manifestPath = path.join(appDir, 'tideapp.json');
@@ -169,12 +189,22 @@ export async function startSimulatorServer({
 
   const cacheEntries = new Map();
   let totalCacheBytes = 0;
-  const profileSession = new ProfileSession({ profileDir, testOriginMap });
-  const challengeCoordinator = new ChallengeCoordinator();
+  const temporaryProfile = testOriginMap && !profileDir ? createTemporaryProfile() : null;
+  const profileSession = new ProfileSession({ profileDir: temporaryProfile?.dir ?? profileDir, testOriginMap });
+  const challengeCoordinator = new ChallengeCoordinator({
+    onWait: ({ siteKey, url, again }) => {
+      const message = `${siteKey} ${again ? 'asks for one more check' : 'wants to check that a person is there'}. `
+        + `The request waits until you pass it in the Chrome window ${again ? 'that is already open' : 'that opens now'}: ${url}`;
+      addLog('warn', message, 'call');
+      onWait(message);
+    },
+  });
   let activeLogin = null;
   let loginOpen = false;
+  /** What the next `tide.login` of a headless run answers. */
+  let nextLogin = null;
 
-  const embedResolver = new EmbedResolver();
+  const embedResolver = new EmbedResolver({ originMap: testOriginMap });
 
   let i18n = readI18n();
   let locale = lang ?? i18n?.default ?? 'en';
@@ -375,11 +405,11 @@ export async function startSimulatorServer({
         devMode: Boolean(devMode),
         manifest,
         languages: languages(),
+        mocked: testOriginMap,
       };
-      const html = shellHtmlTemplate.replace(
-        '__SIM_CONFIG_JSON__',
-        () => JSON.stringify(simConfig).replace(/</g, '\\u003c')
-      );
+      const html = shellHtmlTemplate
+        .replace('__SCREEN_STYLE__', `--screen-width: ${size.width}px; --screen-height: ${size.height}px; --player-height: ${playerHeight(size)}px`)
+        .replace('__SIM_CONFIG_JSON__', () => JSON.stringify(simConfig).replace(/</g, '\\u003c'));
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'X-Frame-Options': 'DENY',
@@ -475,12 +505,8 @@ export async function startSimulatorServer({
             headless,
             appDir,
             testOriginMap,
-            openChallenge: headless
-              ? null
-              : ({ url }) => {
-                  addLog('info', `Site verification opened for ${url}`, 'call');
-                  return profileSession.openChallengeWindow({ url });
-                },
+            mocked: Boolean(temporaryProfile),
+            openChallenge: headless ? null : ({ url }) => profileSession.openChallengeWindow({ url }),
           });
           reply = { ok: true, value: val };
           addCall({
@@ -548,11 +574,15 @@ export async function startSimulatorServer({
         }
 
         if (headless) {
-          const hint = `tide.login skipped in headless run; run: tideapp login "${appDir}" "${parsedUrl.href}"`;
-          addCall({ at: new Date().toISOString(), op, summary: hint, durationMs: 0, ok: true });
-          addLog('warn', hint, 'call');
+          const value = nextLogin ?? false;
+          const summary = nextLogin !== null ? `${parsedUrl.href} → ${value}, as a step said`
+            : temporaryProfile ? 'tide.login answered false; a step { "login": true } before it makes it answer true'
+              : `tide.login skipped in headless run; run: tideapp login "${appDir}" "${parsedUrl.href}"`;
+          if (nextLogin === null) addLog('warn', summary, 'call');
+          nextLogin = null;
+          addCall({ at: new Date().toISOString(), op, summary, durationMs: 0, ok: true });
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, value: false }));
+          res.end(JSON.stringify({ ok: true, value }));
           return;
         }
 
@@ -836,19 +866,17 @@ export async function startSimulatorServer({
 
       const startedAt = Date.now();
       try {
-        const load = () => fetch(targetUrl.href, {
-          method: req.method,
-          headers: upstreamHeaders,
-          redirect: 'follow',
-          signal: ac.signal,
-        });
+        const init = { method: req.method, headers: upstreamHeaders, signal: ac.signal };
+        const load = () => testOriginMap
+          ? fetchThroughMap(testOriginMap, targetUrl.href, init)
+          : fetch(targetUrl.href, { ...init, redirect: 'follow' }).then(response => ({ response, url: response.url }));
         // A connection that could not be made gets a second try, as in a real player.
-        const upstream = await load().catch(err => {
+        const { response: upstream, url: answeredUrl } = await load().catch(err => {
           if (ac.signal.aborted) throw err;
           return load();
         });
         const ct = upstream.headers.get('content-type') || '';
-        const finalUrl = upstream.url || targetUrl.href;
+        const finalUrl = answeredUrl || targetUrl.href;
         addMedia(targetUrl.href, startedAt, upstream.status);
 
         if (req.method === 'GET' && isHlsPlaylist(finalUrl, ct)) {
@@ -950,6 +978,7 @@ export async function startSimulatorServer({
     shellOrigin,
     apiToken,
     registerMediaSource,
+    setNextLogin: value => { nextLogin = value; },
     getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
     async close() {
       clearTimeout(reloadTimer);
@@ -962,6 +991,7 @@ export async function startSimulatorServer({
       if (activeLogin) activeLogin.cancel();
       await challengeCoordinator.close();
       await profileSession.close().catch(() => {});
+      temporaryProfile?.remove();
       await Promise.all([
         new Promise(r => appServer.close(() => r())),
         new Promise(r => shellServer.close(() => r())),
@@ -980,11 +1010,15 @@ function openBrowserUrl(url) {
   }
 }
 
-export async function startDevCommand({ dir, port = 0, dark = false, lang = undefined, open = false }) {
-  const srv = await startSimulatorServer({ dir, port, dark, lang, watchFiles: true });
+export async function startDevCommand({ dir, port = 0, dark = false, lang = undefined, open = false, size = undefined, testOriginMap = null }) {
+  const srv = await startSimulatorServer({ dir, port, dark, lang, size, testOriginMap, watchFiles: true, onWait: message => console.log(message) });
   console.log(`Tide Mini App Simulator`);
   console.log(`  Shell UI:   ${srv.shellOrigin}/`);
   console.log(`  App Origin: ${srv.appOrigin}/`);
+  if (testOriginMap) {
+    console.log(`  Mock data:  ${describeOriginMap(testOriginMap)}`);
+    console.log('              with a temporary profile, without your logins. Pictures (<img>) are loaded by your browser, from the real site.');
+  }
   console.log(`Press Ctrl+C to stop.`);
 
   if (open) {
@@ -997,4 +1031,5 @@ export async function startDevCommand({ dir, port = 0, dark = false, lang = unde
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
+  process.once('SIGHUP', shutdown);
 }

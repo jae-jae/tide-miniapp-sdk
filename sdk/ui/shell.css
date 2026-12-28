@@ -65,8 +65,8 @@ body {
 
 .phone-screen {
   position: relative;
-  width: 402px;
-  height: 874px;
+  width: var(--screen-width);
+  height: var(--screen-height);
   border-radius: 50px;
   overflow: hidden;
   background: var(--screen-bg);
@@ -125,8 +125,8 @@ body {
 
 .player-dock {
   position: relative;
-  width: 402px;
-  height: 226px;
+  width: 100%;
+  height: var(--player-height);
   flex: none;
   background: #000;
   overflow: hidden;
@@ -411,7 +411,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  height: 898px;
+  height: calc(var(--screen-height) + 24px);
 }
 
 .inspector-header {
