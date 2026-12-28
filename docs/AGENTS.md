@@ -22,7 +22,7 @@ All commands below assume the working directory is the mini app bundle folder co
    ```
    Look at every screenshot in the output folder (light and dark, and every language). Run it at least once with `--size narrow` (320 points: an iPhone set to larger text, or a small window on an iPad); `small`, `large` and `<width>x<height>` work too. The status bar and the safe area stay those of an iPhone without a home button in every size. Fix layout overlap, clipping, missing states, or contrast issues.
    If a site needs a login or human verification (`cf-mitigated: challenge`) during development, `tideapp run` (headless) cannot open a window and will fail with `verification` (or `tide.login` will return `false`). Ask the user to run `node sdk/bin/tideapp.mjs login my-app <url>` in a visible Chrome window once; the SDK keeps the cookies in `~/.tideapp/chrome` (`TIDEAPP_PROFILE` overrides it). Later `run` and `dev` sessions reuse a login. The pass of a human verification is not certain to work again: it expires, and many sites tie it to the browser that passed it, so they refuse `run`. `dev` then sends the requests from the Chrome window of the verification, which stays open until `dev` ends: leave it open. The message of the `verification` error says which case it is; if the site keeps refusing, test with mock data or on the phone (step 8). `dev` prints a line each time a check waits for the user: tell them to go to the Chrome window. If `login` says that Chrome runs without a window, stop the command it names first. Steps can pass although no data came: look at `N fetch call(s) returned verification` in the summary of `run` (`verificationCalls` in `report.json`).
-   **Mock data**: for states the real site does not show on demand (an account with content, an empty list, a check for humans, a 429, an error), write a small server and give it to `run` or `dev`: `--map site.example=http://127.0.0.1:4000`. `docs/MOCK.md` has a complete one and the rules. It uses an empty profile of its own, never the user's logins. In `dev`, `<img>` still loads from the real site, except pictures of `tide.image`. A run with `--map` says nothing about the real site (its summary says `with mock data`): also run without it, and tell the user which of the two you did.
+   **Mock data**: for states the real site does not show on demand (an account with content, an empty list, a check for humans, a 429, an error), write a small server and give it to `run` or `dev`: `--map site.example=http://127.0.0.1:4000`. `docs/MOCK.md` has a complete one and the rules. It uses an empty profile of its own, never the user's logins. In `dev`, `<img>` still loads from the real site, except pictures of `tide.image`; `tide.file` is mapped. A run with `--map` says nothing about the real site (its summary says `with mock data`): also run without it, and tell the user which of the two you did.
 7. **Validate & package**:
    ```bash
    node sdk/bin/tideapp.mjs check my-app [--json]
@@ -67,7 +67,7 @@ Every method except `tide.t` and `tide.image` returns a `Promise` and rejects wi
 
 ```js
 // Runtime info (do not branch logic on platform except for diagnostics)
-tide.version;  // 4
+tide.version;  // 5
 tide.platform; // 'ios' | 'simulator'
 
 // Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
@@ -99,6 +99,38 @@ img.addEventListener('error', () => img.classList.add('failed')); // the log say
 - Use `loading="lazy"` and small previews in lists: 6 pictures load at once per mini app. Do not fetch pictures as base64.
 - Not for SVG, for more than 20 MB, or for pictures that need a login (those: `tide.fetch` with `responseType: 'base64'`).
 - It does not open a check for humans. If the site has one, a `tide.fetch` to the picture's site shows it; load the picture again afterwards. When a site refuses the simulator even after its check, its pictures only come on the phone.
+
+### `tide.file`
+Use it for files, not pictures, that a site only gives to its own pages (`Referer`), and for files over the 8 MB of `tide.fetch`: for example an animation that comes as a ZIP of frames.
+It returns the standard `Response` of `fetch`, with progress and cancelling. The loop for the progress is in `SPEC.md`; without one it is short:
+```js
+// Declare the site of the file and the site of the referer in "hosts".
+const stop = new AbortController();              // stop.abort() when the user leaves the screen
+const file = await tide.file('https://img.site.example/1.zip', { referer: 'https://www.site.example/works/1', signal: stop.signal });
+if (file.status !== 200) throw new Error(`HTTP ${file.status}`);
+const frames = unzipStored(await file.arrayBuffer());
+frames[0] && (img.src = URL.createObjectURL(new Blob([frames[0].bytes], { type: 'image/jpeg' })));   // revokeObjectURL when done
+
+// ZIPs of pictures are usually stored, not packed (method 0): the bytes are there as they are. Read the list at the end of the file, not the headers in between.
+function unzipStored(buffer) {
+  const view = new DataView(buffer), name = new TextDecoder(), files = [];
+  let end = buffer.byteLength - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('Not a ZIP');
+  for (let i = view.getUint16(end + 10, true), at = view.getUint32(end + 16, true); i > 0; i--) {
+    if (view.getUint16(at + 10, true) !== 0) throw new Error('Packed: use DecompressionStream("deflate-raw")');
+    const size = view.getUint32(at + 20, true), length = view.getUint16(at + 28, true), start = view.getUint32(at + 42, true);
+    const from = start + 30 + view.getUint16(start + 26, true) + view.getUint16(start + 28, true);
+    files.push({ name: name.decode(new Uint8Array(buffer, at + 46, length)), bytes: new Uint8Array(buffer, from, size) });
+    at += 46 + length + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+  }
+  return files;
+}
+```
+- **Older Tide**: check `typeof tide.file === 'function'`, and fall back to something smaller, such as a still picture, with a hint to update Tide.
+- Show the progress and a way to cancel: a few MB can take 10 seconds and more. Abort when the user moves on, or the file goes on loading and the next ones wait: 2 at once.
+- `err.code === 'verification'`: call `tide.fetch` for the site of the file, then ask again. After `abort()`, check `signal.aborted` before you show an error.
+- Limits: 50 MB, no login, no upload. For text and JSON use `tide.fetch`.
 
 ### `tide.t` and `i18n.json`
 `i18n.json` sits next to `tideapp.json`, with one flat list of texts per language. `default` holds every text and fills the gaps of the others:
@@ -218,7 +250,7 @@ await tide.player.close();
 - **CDN dependencies**: `script-src 'self'` and `connect-src 'self'` block external JS/CSS/fonts/fetch. Bundle everything locally (plain JS/CSS is fast and small).
 - **Undeclared hosts**: `tide.fetch` rejects any domain (and any redirect target) not listed in `tideapp.json` `hosts`. Declare parent domains (e.g. `example.com` covers `api.example.com`).
 - **Chrome-only APIs**: Simulator runs in Chrome, but the real app runs in **iOS 26 WebKit**. Avoid Chrome-only CSS/JS (e.g. `Navigation` API, WebUSB/WebSerial, `requestVideoFrameCallback` assumptions, non-standard regex edge cases).
-- **403 for pictures**: the site wants a `Referer`. `referrerpolicy` cannot give one and `tide.fetch` drops the header: use `tide.image`.
+- **403 for pictures**: the site wants a `Referer`. `referrerpolicy` cannot give one and `tide.fetch` drops the header: use `tide.image`, and `tide.file` for anything that is no picture.
 - **`http:` image URLs**: `tide.fetch` requires HTTPS on port 443. For `<img>` tags in web content, Tide allows plain `http:` pictures, though `https:` is preferred when available for reliability and privacy.
 - **Caching signed video URLs**: Never persist `url`/`embed` stream addresses in `localStorage`. Tokens expire; fetch fresh in `source(index)`.
 - **Trusting site HTML**: Never insert scraped HTML directly into `innerHTML`. Always extract text with `.textContent` and escape every interpolated string (`esc(s)` replacing `& < > " '`).

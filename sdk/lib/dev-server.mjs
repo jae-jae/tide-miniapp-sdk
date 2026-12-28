@@ -14,7 +14,7 @@ import {
   validateFetchUrlPolicy,
 } from './fetch-proxy.mjs';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls.mjs';
-import { IMAGE_PATH, ImageServer, RESERVED_FOLDER } from './image-proxy.mjs';
+import { DownloadServer, FILE, PICTURE, RESERVED_FOLDER } from './download-proxy.mjs';
 import { describeOriginMap, fetchThroughMap } from './origin-map.mjs';
 import { ProfileSession } from './profile.mjs';
 import { playerHeight, SCREEN_SIZES } from './screen-size.mjs';
@@ -206,7 +206,8 @@ export async function startSimulatorServer({
   let nextLogin = null;
 
   const embedResolver = new EmbedResolver({ originMap: testOriginMap });
-  const images = new ImageServer({ cookieJar: profileSession, testOriginMap, onFailure: message => addLog('warn', message, 'image') });
+  const downloads = [[PICTURE, 'image'], [FILE, 'file']].map(([kind, category]) =>
+    new DownloadServer(kind, { cookieJar: profileSession, testOriginMap, onFailure: message => addLog('warn', message, category) }));
 
   let i18n = readI18n();
   let locale = lang ?? i18n?.default ?? 'en';
@@ -284,8 +285,9 @@ export async function startSimulatorServer({
       return;
     }
 
-    if (reqUrl.pathname === IMAGE_PATH && req.method === 'GET') {
-      images.answer(req, res, reqUrl.searchParams, manifest, { 'Content-Security-Policy': APP_CSP, 'X-Content-Type-Options': 'nosniff' });
+    const download = downloads.find(({ kind }) => kind.path === reqUrl.pathname);
+    if (download && req.method === 'GET') {
+      download.answer(req, res, reqUrl.searchParams, manifest, { 'content-security-policy': APP_CSP, 'x-content-type-options': 'nosniff' });
       return;
     }
 
@@ -1031,7 +1033,7 @@ export async function startDevCommand({ dir, port = 0, dark = false, lang = unde
   console.log(`  App Origin: ${srv.appOrigin}/`);
   if (testOriginMap) {
     console.log(`  Mock data:  ${describeOriginMap(testOriginMap)}`);
-    console.log('              with a temporary profile, without your logins. Pictures (<img>) are loaded by your browser, from the real site, except those of tide.image.');
+    console.log('              with a temporary profile, without your logins. Pictures (<img>) are loaded by your browser, from the real site, except those of tide.image; tide.file is mapped too.');
   }
   console.log(`Press Ctrl+C to stop.`);
 

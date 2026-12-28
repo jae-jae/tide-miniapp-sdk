@@ -170,7 +170,7 @@ export function loadPackageFiles(targetPath) {
 
 /**
  * Strips comments and string/template literals from JS for accurate static pattern scanning.
- * Also yields the literal addresses given to `tide.fetch(...)` and `tide.image(...)`, and login/credentials usage.
+ * Also yields the literal addresses given to `tide.fetch(...)`, `tide.image(...)` and `tide.file(...)`, and login/credentials usage.
  */
 function scanJavaScript(code) {
   const issues = [];
@@ -230,8 +230,8 @@ function scanJavaScript(code) {
     if (ch === "'" || ch === '"' || ch === '`') {
       const beforeQuote = stripped.slice(-400);
       const str = skipString(ch);
-      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image)\s*\(\s*$/)?.[1]
-        ?? (/\btide\s*\.\s*image\s*\([^()]*\breferer\s*:\s*$/.test(beforeQuote) ? 'image' : null);
+      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image|file)\s*\(\s*$/)?.[1]
+        ?? beforeQuote.match(/\btide\s*\.\s*(image|file)\s*\([^()]*\breferer\s*:\s*$/)?.[1];
       if (call) {
         const cleanUrl = str.content.split('${')[0];
         if (/^https?:\/\//i.test(cleanUrl)) {
@@ -692,7 +692,7 @@ export function checkPackage(targetPath) {
   // Static CSP & host checks across package source files
   for (const [filePath, buf] of files) {
     if (filePath.split('/')[0] === '__tide__') {
-      errors.push({ code: 'reserved_path', file: filePath, message: 'The folder "__tide__" belongs to Tide (tide.image): a file in it is never served.' });
+      errors.push({ code: 'reserved_path', file: filePath, message: 'The folder "__tide__" belongs to Tide (tide.image and tide.file): a file in it is never served.' });
     }
     const ext = path.posix.extname(filePath).toLowerCase();
     if (ext === '.html' || ext === '.htm') {

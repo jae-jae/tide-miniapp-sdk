@@ -32,7 +32,7 @@ A path that is absolute, contains `..` or `\`, or appears twice makes the packag
 | `author` | optional | up to 60 characters |
 | `icon` | optional | path of a square PNG in the package, 180–1024 px. Without one Tide draws the first letter. |
 | `entry` | optional | path of the first page; default `index.html` |
-| `hosts` | optional | sites `tide.fetch` and `tide.image` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
+| `hosts` | optional | sites `tide.fetch`, `tide.image` and `tide.file` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
 | `capabilities` | optional | any of `"player"` (use `tide.player`) and `"login"` (requests to `hosts` carry the user's login, and `tide.login` works) |
 | `background` | optional | `{ "light": "#rrggbb", "dark": "#rrggbb" }`, drawn behind the status bar and while loading. A page that changes its colour while it runs sets `<meta name="theme-color">`, and the status bar follows |
 
@@ -103,13 +103,13 @@ A subscription adds several mini apps with one link, and keeps them up to date. 
 ## Page environment
 
 - Files are served from the mini app's own origin; `/x/y.js` is the file `x/y.js`. A missing file is a 404. There is no fallback to the entry page.
-  The folder `__tide__` belongs to Tide (`tide.image`): a file of the package in it is never served, and `tideapp check` refuses it.
+  The folder `__tide__` belongs to Tide (`tide.image`, `tide.file`): a file of the package in it is never served, and `tideapp check` refuses it.
 - Content Security Policy, sent with every file:
   `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
   So: no inline `<script>`, no `onclick=""`, no CDN, no `eval`. Pictures may come from any site.
 - `navigator.wakeLock.request('screen')` keeps the screen on, as in Safari: until it is released, or the mini app leaves the screen. Ask only while the user follows something without touching it.
 - Web Audio goes on in the background and with the screen locked after `navigator.audioSession.type = 'playback'`, and ignores the silent switch. Sound stops when the user closes the mini app.
-- The app cannot navigate away from its own files. `history.pushState` works, and swiping from the left edge goes back.
+- The app cannot navigate away from its own files, nor to an address in `__tide__`. `history.pushState` works, and swiping from the left edge goes back.
 - `localStorage` and IndexedDB work, belong to this mini app only, and are erased when it is removed. Cookies of the browser are never visible to the mini app, not even with `login`.
 - The engine is WebKit of iOS 26. The simulator uses Chrome, so avoid Chrome-only features.
 - Tide draws a capsule (menu and close) in the top right corner, above the page. Keep the top `--tide-capsule-height` × right `--tide-capsule-width` free; both are CSS variables on `<html>` (108px and 48px, margins included).
@@ -124,8 +124,8 @@ Every function except `tide.t` and `tide.image` returns a Promise. A failure rej
 `bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, or the capability is not declared), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ### `tide.version`, `tide.platform`
-`4`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
-An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.image === 'function'` (since `4`).
+`5`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
 
 ### `tide.t(key, values?)` → string, `tide.locale`
 The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
@@ -171,6 +171,40 @@ const src = typeof tide.image === 'function' ? tide.image(item.thumb, { referer:
 - Tide keeps the pictures on the device for as long as the site's cache headers allow: up to 160 MB per mini app, single ones up to about 8 MB. They count as its cache: the user
   can clear them, and they go when the mini app is removed. `tide.cache.clear()` leaves them.
 - For pictures any page may show, use their own address in `<img src>`. The address made here is for this mini app only: do not give it to `tide.fetch`, `tide.openURL` or the player.
+
+### `tide.file(url, { referer, signal? })` → [`Response`](https://developer.mozilla.org/docs/Web/API/Response)
+The bytes of a file that its site only gives to its own pages, such as a ZIP with the frames of an animation, or of one too large for `tide.fetch`. It is the `Response` of
+the browser's own `fetch`: read it whole with `arrayBuffer()` or `blob()`, or piece by piece from `body` to show how far it is. The bytes do not go through a string, so 50 MB are no problem.
+```js
+const stop = new AbortController();
+const file = await tide.file(url, { referer: 'https://www.site.example/works/1', signal: stop.signal });
+if (file.status !== 200) throw new Error(`HTTP ${file.status}`);
+const total = Number(file.headers.get('content-length')), parts = [];   // 0 if the site does not say
+let got = 0;
+for (const reader = file.body.getReader(); ;) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  parts.push(value);
+  got += value.length;
+  if (total) showProgress(got / total);
+}
+const zip = await new Blob(parts).arrayBuffer();
+```
+- `url` and `referer` follow the rules of `tide.image`: both on sites in `hosts`, HTTPS on port 443, and so is every redirect (at most 10), checked at every call. No login is
+  sent, not even with `login`, and no cookie is kept; only the cookies of a passed check go along.
+- It resolves when the site has answered. A 404 or 403 is a normal result without a body: check `status`. Otherwise it rejects with one of the codes above; `verification` when the site asks for a
+  check: call `tide.fetch` for the site, which shows it, then ask for the file again.
+- `signal`: `abort()` ends the request, whether it waits, runs or is being read, and the call rejects with `cancelled` (a read that is under way with `AbortError`). Abort what nobody needs any
+  more: a file that is not read goes on loading. Leaving the page and closing the mini app end it too.
+- When it breaks off halfway, the read rejects with a `TypeError`, and the log says why, with the name of the site and no address. Half a file never passes for a whole one.
+- The only header is `content-length`, present if the site tells the size; `content-type` is always `application/octet-stream`. The content is not looked at: a site may answer 200 with a page
+  that says no, so check that it is what you expect.
+- **It is data and nothing else.** Only this call gets it: a `<script>`, a style, an `import`, a `Worker`, an `<img>`, a frame or a link to its address gets nothing, and the site is not asked.
+- At most 50 MB (`too_large`), 30 seconds without data, 10 minutes in all, and 2 at once per mini app: the others wait their turn. Pictures have their own turns, so neither holds up the other.
+  Files pause while the mini app is closed but kept in memory, then start again by themselves; the page gets each byte once.
+- Tide keeps files on the device for as long as the site's cache headers allow, apart from the pictures: up to 200 MB per mini app, single ones up to about 10 MB. They are for this mini app only, count as
+  its cache, and go when the user clears it or removes the mini app; `tide.cache.clear()` leaves them. The simulator keeps none. Keep what has to stay in IndexedDB.
+- There is no unpacking: read the ZIP yourself.
 
 ### `tide.openURL(url)`
 Opens an http(s) page in a normal browser tab and leaves the mini app.
@@ -228,6 +262,9 @@ Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ 
 `login` `{ url, until? }` → boolean, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
 `image.stop` `{ addresses }`: no `<img>` shows these pictures any more. WebKit would go on loading them, so the host ends the requests; Chrome does it by itself.
 `tide.image` gives `/__tide__/image?url=…&referer=…`, both percent-encoded. The host answers it with GET, for pages of the mini app only, and trusts nothing in it.
+`tide.file` reads `/__tide__/file?url=…&referer=…` the same way, with the header `X-Tide-File: 1`. Without it the host answers 403 and asks no site: no tag, `import`, worker or link can send a header, and WebKit
+does not tell a scheme handler what a request is for. The answer is always `application/octet-stream` with `nosniff`, `no-store` and the policy `default-src 'none'; sandbox`. `X-Tide-Result` in it means there is
+no file: the status of the site if that is not 200, or else the code of the error, with the message as the body. The host refuses to open anything in `__tide__` as a page.
 `__tideHost` also carries `locale` and `strings`: the texts for that language, with the missing ones filled in from `default`.
 The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
 Calls are accepted only from the main frame of the mini app's own origin.

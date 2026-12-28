@@ -122,7 +122,8 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
 
     const attachListener = chrome.on('Target.attachedToTarget', async params => {
       const info = params.targetInfo || {};
-      if (info.url?.startsWith(srv.appOrigin) || (info.type === 'iframe' && !appSessionId)) {
+      // Not a worker of the mini app, which has the same origin.
+      if (info.type === 'iframe' && (info.url?.startsWith(srv.appOrigin) || !appSessionId)) {
         appSessionId = params.sessionId;
         appContextId = undefined;
         await chrome.send('Runtime.enable', {}, appSessionId).catch(() => {});

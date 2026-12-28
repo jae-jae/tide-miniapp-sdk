@@ -145,14 +145,30 @@
     if (left.size) host.call('image.stop', { addresses: [...left] }).catch(() => {});
   };
   let watcher = null;
+  const asked = (url, options) => `url=${encodeURIComponent(address(url))}&referer=${encodeURIComponent(address(options.referer))}`;
   const image = (url, options) => {
     if (options?.referer == null) bad('image needs a referer: the address of a page the site shows the picture on.');
-    const made = `${picture}url=${encodeURIComponent(address(url))}&referer=${encodeURIComponent(address(options.referer))}`;
+    const made = picture + asked(url, options);
     if (!watcher) {
       watcher = new MutationObserver(watchPictures);
       watcher.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'], attributeOldValue: true });
     }
     return made;
+  };
+
+  // ----- files: the same for bytes. Only a fetch can send this header, so nothing can run what a site sent as a script or a page -----
+  const read = window.fetch?.bind(window);
+  const file = async (url, options) => {
+    if (options?.referer == null) bad('file needs a referer: the address of a page the site links the file on.');
+    const from = `/__tide__/file?${asked(url, options)}`, signal = options.signal ?? undefined;
+    let response;
+    try { response = await read(from, { signal, headers: { 'X-Tide-File': '1' }, cache: 'no-store' }); } catch (error) {
+      throw new TideError(signal?.aborted ? 'cancelled' : 'network', signal?.aborted ? 'The file was cancelled.' : String(error?.message || error));
+    }
+    const result = response.headers.get('X-Tide-Result');
+    if (!result) return response;
+    if (/^\d+$/.test(result)) return new Response(null, { status: Number(result) });
+    throw new TideError(result, await response.text());
   };
 
   // ----- log: the user can copy it from the mini app's menu and hand it to whoever maintains the app -----
@@ -210,13 +226,14 @@
 
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 4,
+    version: 5,
     platform: host.platform,
     locale: host.locale,
     t,
     fetch: async (url, options) => call('fetch', { url: address(url), method: options?.method, headers: options?.headers,
       body: options?.body, timeout: options?.timeout, responseType: options?.responseType, credentials: options?.credentials }),
     image,
+    file,
     openURL: async url => call('openURL', { url: address(url) }),
     login: async (url, options) => call('login', { url: address(url), ...(options?.until ? { until: address(options.until) } : {}) }),
     cache,

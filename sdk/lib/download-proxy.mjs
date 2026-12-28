@@ -5,17 +5,26 @@ import { mappedAddress, mappedHeaders } from './origin-map.mjs';
 import { isChallengeResponse } from './profile.mjs';
 
 /**
- * The pictures of `tide.image`. As in Tide (MiniAppImages.swift), everything is checked when the address is used, not when it is
- * made, and messages name sites only, never addresses: they go into the log.
+ * The pictures of `tide.image` and the files of `tide.file`. As in Tide (MiniAppDownloads.swift), everything is checked when the
+ * address is used, not when it is made, and messages name sites only, never addresses: they go into the log.
  */
 export const RESERVED_FOLDER = '__tide__';
-export const IMAGE_PATH = `/${RESERVED_FOLDER}/image`;
-export const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-export const IMAGE_MAX_AT_ONCE = 6;
+/** Each has its own turns, so neither holds up the other. */
+export const PICTURE = Object.freeze({
+  name: 'picture', path: `/${RESERVED_FOLDER}/image`, maxBytes: 20 * 1024 * 1024, maxAtOnce: 6, totalMs: 120_000,
+  headers: { accept: 'image/webp,image/avif,image/png,image/*;q=0.8,*/*;q=0.5' },
+});
+export const FILE = Object.freeze({
+  name: 'file', path: `/${RESERVED_FOLDER}/file`, maxBytes: 50 * 1024 * 1024, maxAtOnce: 2, totalMs: 600_000,
+  // Packed for the way, its size would say nothing about the progress.
+  headers: { accept: '*/*', 'accept-encoding': 'identity' },
+});
+/** `tide.file` sends it. Nothing that could run a file or show it as a page can: a tag, `import`, `Worker` or a link. */
+const FILE_HEADER = 'x-tide-file';
+/** In the answer to `tide.file`: the status of the site if it is not 200, or the code of the error, whose message is the body. */
+const RESULT_HEADER = 'x-tide-result';
 const IDLE_MS = 30_000;
-const TOTAL_MS = 120_000;
 const MAX_REDIRECTS = 10;
-const ACCEPT = 'image/webp,image/avif,image/png,image/*;q=0.8,*/*;q=0.5';
 
 function parse(value) {
   try {
@@ -38,9 +47,9 @@ function refusal(url, hosts) {
 /** A drawing (SVG) is a document that can hold scripts, so it does not count. */
 const isPicture = type => type.startsWith('image/') && !type.startsWith('image/svg') && !type.endsWith('+xml');
 
-/** Requests a picture. Resolves to its type, the headers a page may see and its bytes as they arrive. */
-export async function openTideImage({ url: address, referer: from }, manifest, {
-  cookieJar = null, testOriginMap = null, signal = undefined, idleMs = IDLE_MS, totalMs = TOTAL_MS,
+/** Requests a picture or a file. Resolves to the headers a page may see and its bytes as they arrive. */
+export async function openDownload(kind, { url: address, referer: from }, manifest, {
+  cookieJar = null, testOriginMap = null, signal = undefined, idleMs = IDLE_MS, totalMs = kind.totalMs,
 } = {}) {
   const hosts = Array.isArray(manifest?.hosts) ? manifest.hosts : [];
   let url = parse(address);
@@ -62,7 +71,7 @@ export async function openTideImage({ url: address, referer: from }, manifest, {
 
   try {
     for (let redirects = 0; ; redirects++) {
-      const headers = { accept: ACCEPT, 'user-agent': IPHONE_SAFARI_UA, referer: referer.href };
+      const headers = { ...kind.headers, 'user-agent': IPHONE_SAFARI_UA, referer: referer.href };
       const cookies = await cookieJar?.getCookiesForUrl(url, { onlyNames: CHALLENGE_COOKIE_NAMES });
       if (cookies?.length) headers.cookie = formatCookieHeader(cookies);
       const mapped = mappedAddress(testOriginMap, url);
@@ -85,23 +94,28 @@ export async function openTideImage({ url: address, referer: from }, manifest, {
       }
 
       if (isChallengeResponse(response.status, response.headers)) {
-        fail('verification', `answered ${response.status} and asks for a check: pass it with a tide.fetch to this site, then load the picture again`);
+        fail('verification', `answered ${response.status} and asks for a check: pass it with a tide.fetch to this site, then load the ${kind.name} again`);
       }
-      if (response.status !== 200) fail('network', `answered ${response.status}`);
+      if (response.status !== 200) fail(response.status >= 200 && response.status <= 599 ? String(response.status) : 'network', `answered ${response.status}`);
       const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-      if (!isPicture(type)) fail('denied', `answered ${type ? `with ${type}` : 'without a type'}, which is not allowed for a picture`);
-      const tooLarge = () => fail('too_large', `sent more than ${IMAGE_MAX_BYTES / 1024 / 1024} MB`);
-      if (Number(response.headers.get('content-length')) > IMAGE_MAX_BYTES) tooLarge();
+      if (kind === PICTURE && !isPicture(type)) fail('denied', `answered ${type ? `with ${type}` : 'without a type'}, which is not allowed for a picture`);
+      const tooLarge = () => fail('too_large', `sent more than ${kind.maxBytes / 1024 / 1024} MB`);
+      if (Number(response.headers.get('content-length')) > kind.maxBytes) tooLarge();
 
-      const seen = {};
-      for (const name of ['cache-control', 'expires']) if (response.headers.has(name)) seen[name] = response.headers.get(name);
+      // What sites sent as a file is only ever data, whatever they call it.
+      const seen = kind === PICTURE ? { 'content-type': type }
+        : { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; sandbox" };
+      const isPacked = !['', 'identity'].includes(response.headers.get('content-encoding')?.toLowerCase() ?? '');
+      for (const name of kind === PICTURE ? ['cache-control', 'expires'] : isPacked ? [] : ['content-length']) {
+        if (response.headers.has(name)) seen[name] = response.headers.get(name);
+      }
       const body = async function* () {
         let received = 0;
         try {
           for await (const chunk of response.body ?? []) {
             stillThere();
             received += chunk.byteLength;
-            if (received > IMAGE_MAX_BYTES) tooLarge();
+            if (received > kind.maxBytes) tooLarge();
             yield chunk;
           }
         } catch (err) {
@@ -111,7 +125,7 @@ export async function openTideImage({ url: address, referer: from }, manifest, {
           controller.abort(new TideFetchError('cancelled', 'no longer needed'));
         }
       };
-      return { type, headers: seen, body: body() };
+      return { headers: seen, body: body() };
     }
   } catch (err) {
     const reason = reasonOf(err);
@@ -121,9 +135,10 @@ export async function openTideImage({ url: address, referer: from }, manifest, {
   }
 }
 
-/** Answers the requests of the mini app's pages for `IMAGE_PATH`: a few at once, the others wait for their turn. */
-export class ImageServer {
-  constructor({ onFailure = () => {}, ...options }) {
+/** Answers the requests of the mini app's pages for one kind: a few at once, the others wait for their turn. */
+export class DownloadServer {
+  constructor(kind, { onFailure = () => {}, ...options }) {
+    this.kind = kind;
     this._onFailure = onFailure;
     this._options = options;
     this._running = 0;
@@ -134,15 +149,21 @@ export class ImageServer {
     const refuse = status => { if (res.headersSent) res.destroy(); else res.writeHead(status, headers).end(); };
     // Other pages open in the same browser must not use the mini app's sites.
     if ((req.headers['sec-fetch-site'] ?? 'same-origin') !== 'same-origin') return refuse(403);
+    // Tide does not open it as a page either: with this status the page on screen stays.
+    if (req.headers['sec-fetch-mode'] === 'navigate') return refuse(204);
+    if (this.kind === FILE && !req.headers[FILE_HEADER]) {
+      this._onFailure('a file of tide.file is data: it cannot be a script, a style, a picture or a page');
+      return refuse(403);
+    }
     const left = new AbortController();
     res.on('close', () => left.abort());
 
-    if (this._running >= IMAGE_MAX_AT_ONCE) await new Promise(turn => this._waiting.push(turn)); else this._running++;
+    if (this._running >= this.kind.maxAtOnce) await new Promise(turn => this._waiting.push(turn)); else this._running++;
     try {
       if (left.signal.aborted) return;
-      const { type, headers: seen, body } = await openTideImage(
+      const { headers: seen, body } = await openDownload(this.kind,
         { url: query.get('url'), referer: query.get('referer') }, manifest, { ...this._options, signal: left.signal });
-      res.writeHead(200, { ...headers, ...seen, 'content-type': type });
+      res.writeHead(200, { ...headers, ...seen });
       for await (const chunk of body) {
         if (left.signal.aborted) return;
         if (!res.write(chunk)) await new Promise(done => { res.once('drain', done); left.signal.addEventListener('abort', done, { once: true }); });
@@ -151,7 +172,9 @@ export class ImageServer {
     } catch (err) {
       if (left.signal.aborted) return;
       this._onFailure(err.message);
-      refuse(502);
+      if (this.kind === PICTURE || res.headersSent) return refuse(502);
+      // Not as a status: Chrome would report an answer such as 404, which is a normal result, as an error of the page.
+      res.writeHead(200, { ...headers, 'content-type': 'application/octet-stream', 'cache-control': 'no-store', [RESULT_HEADER]: err.code }).end(err.message);
     } finally {
       const next = this._waiting.shift();
       if (next) next(); else this._running--;
