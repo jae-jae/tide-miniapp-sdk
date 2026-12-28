@@ -167,22 +167,184 @@ async function installTestOriginBridge(client, sessionId, testOriginMap, browser
   });
 }
 
-async function closeTabOrWindowIfIdle(client, targetId) {
-  if (!client || client._closed) return;
-  try {
-    await client.send('Target.closeTarget', { targetId }, undefined, { timeoutMs: 4000 }).catch(() => {});
-    if (client.ownsProcess) {
-      const { targetInfos } = await client.send('Target.getTargets', {}, undefined, { timeoutMs: 3000 }).catch(() => ({ targetInfos: [] }));
-      const remainingPages = (targetInfos || []).filter(t => t.type === 'page' && !String(t.url || '').startsWith('devtools://'));
-      if (remainingPages.length === 0) {
-        await client.close();
+const BLANK_PAGES = new Set(['', 'about:blank', 'chrome://newtab/', 'chrome://new-tab-page/', 'edge://newtab/']);
+
+async function pagesOf(client) {
+  const { targetInfos } = await client.send('Target.getTargets', {}, undefined, { timeoutMs: 3000 }).catch(() => ({ targetInfos: [] }));
+  return (targetInfos || []).filter(t => t.type === 'page');
+}
+
+const windowClosed = () => Object.assign(new Error('The verification window was closed.'), { closed: true });
+
+/** One tab the SDK opened. `closed` resolves as soon as it is gone, whoever closed it; `close()` when Chrome has cleaned up too. */
+class Tab {
+  constructor(client, targetId, onGone) {
+    this.client = client;
+    this.targetId = targetId;
+    this.sessionId = null;
+    this.isClosed = false;
+    this._onGone = onGone;
+    this._ending = null;
+    this._unsubs = [];
+    this.closed = new Promise(resolve => { this._resolveClosed = resolve; });
+
+    // Both events, as one alone has been missing: the first needs `Target.setDiscoverTargets`, the second an attached session.
+    this._listen(client.on('Target.targetDestroyed', params => {
+      if (params.targetId === targetId) this._end(false);
+    }));
+    this._listen(client.on('Target.detachedFromTarget', params => {
+      if (this.sessionId && params.sessionId === this.sessionId) this._end(false);
+    }));
+    const onSocketClosed = () => this._end(false);
+    client.ws?.addEventListener('close', onSocketClosed, { once: true });
+    this._listen(() => client.ws?.removeEventListener('close', onSocketClosed));
+  }
+
+  _listen(unsubscribe) {
+    if (this.isClosed) unsubscribe();
+    else this._unsubs.push(unsubscribe);
+  }
+
+  /** Listens to the events of this tab only: others may be open in the same Chrome. Returns how to stop. */
+  on(event, handler) {
+    const off = this.client.on(event, (params, from) => {
+      if (from === this.sessionId) handler(params);
+    });
+    this._listen(off);
+    return off;
+  }
+
+  /** Fails at once when the tab is closed: Chrome may leave the command without an answer. */
+  send(method, params = {}, options) {
+    if (this.isClosed) return Promise.reject(windowClosed());
+    return Promise.race([
+      this.client.send(method, params, this.sessionId, options),
+      this.closed.then(() => { throw windowClosed(); }),
+    ]);
+  }
+
+  close() {
+    return this._end(true);
+  }
+
+  _end(stillOpen) {
+    this._ending ??= (async () => {
+      this.isClosed = true;
+      for (const off of this._unsubs) {
+        try { off(); } catch {}
+      }
+      this._resolveClosed();
+      // The windows it opened (a login with another account, say) have no use without it.
+      const popups = (await pagesOf(this.client)).filter(t => t.openerId === this.targetId).map(t => t.targetId);
+      for (const targetId of stillOpen ? [this.targetId, ...popups] : popups) {
+        await this.client.send('Target.closeTarget', { targetId }, undefined, { timeoutMs: 4000 }).catch(() => {});
+      }
+      await this._onGone(this);
+    })();
+    return this._ending;
+  }
+}
+
+/**
+ * Sends requests from the home page of their site. The page a check ended on is no place for that: for an empty 404, for example,
+ * Chrome shows a page of its own, which may not send anything.
+ */
+class RequestPage {
+  constructor(tab) {
+    this.tab = tab;
+    this._turn = Promise.resolve();
+    this._running = new Set();
+    this._home = null;
+  }
+
+  _queue(job) {
+    const turn = this._turn.then(job);
+    this._turn = turn.catch(() => {});
+    return turn;
+  }
+
+  /** Runs `job` when nothing else uses the page. */
+  alone(job) {
+    return this._queue(async () => {
+      await Promise.allSettled(this._running);
+      return job();
+    });
+  }
+
+  /** Requests to one site run side by side; going to another one waits for them. */
+  async fetch(request) {
+    const deadline = Date.now() + request.timeoutMs;
+    const { answer } = await this._queue(async () => {
+      if (!await this.isHome(request.url)) {
+        await Promise.allSettled(this._running);
+        await this.goHome(request);
+      }
+      const answer = fetchFromPage(this.tab, { ...request, timeoutMs: Math.max(1, deadline - Date.now()) });
+      this._running.add(answer);
+      answer.catch(() => {}).then(() => this._running.delete(answer));
+      return { answer };
+    });
+    return answer;
+  }
+
+  async isHome(url) {
+    const { origin } = new URL(url);
+    return this._home === origin && await this._isAt(origin);
+  }
+
+  async _isAt(origin) {
+    const res = await this.tab.send('Runtime.evaluate', { expression: 'location.origin', returnByValue: true });
+    return res.result?.value === origin;
+  }
+
+  async goHome({ url, method = 'GET' }) {
+    const { origin } = new URL(url);
+    this._home = null;
+    // A home page that leads to another host cannot send the request. The requested page itself is the next best.
+    for (const address of method === 'GET' ? [`${origin}/`, url] : [`${origin}/`]) {
+      let off = () => {};
+      const loaded = new Promise(resolve => { off = this.tab.on('Page.domContentEventFired', resolve); });
+      let timer;
+      await this.tab.send('Page.navigate', { url: address });
+      await Promise.race([loaded, this.tab.closed, new Promise(r => { timer = setTimeout(r, 15_000); })]);
+      clearTimeout(timer);
+      off();
+      if (await this._isAt(origin)) {
+        this._home = origin;
+        return;
       }
     }
-  } catch {}
+  }
+
+  /** Goes to `url` and waits until the site answers with something else than a check. */
+  check(url) {
+    return this.alone(async () => {
+      this._home = null;
+      const { frameTree } = await this.tab.send('Page.getFrameTree');
+      const mainFrameId = frameTree?.frame?.id;
+      let off = () => {};
+      const passed = new Promise(resolve => {
+        off = this.tab.on('Network.responseReceived', params => {
+          if (params.type !== 'Document' || (mainFrameId && params.frameId !== mainFrameId)) return;
+          const status = params.response?.status;
+          if (typeof status !== 'number' || (status >= 300 && status < 400)) return;
+          if (!isChallengeResponse(status, params.response?.headers)) resolve();
+        });
+      });
+      try {
+        await this.tab.send('Page.navigate', { url });
+        await Promise.race([passed, this.tab.closed.then(() => { throw windowClosed(); })]);
+        // Allow document load & cookie commit to settle briefly
+        await new Promise(r => setTimeout(r, 150));
+      } finally {
+        off();
+      }
+    });
+  }
 }
 
 /** Runs one request inside a page of the site. Cookies go to that site only, also after a redirect. */
-async function fetchFromPage(client, sessionId, { url, method = 'GET', headers = {}, body, timeoutMs = 45_000 }) {
+async function fetchFromPage(tab, { url, method = 'GET', headers = {}, body, timeoutMs = 45_000 }) {
   const expr = `(async () => {
     const controller = new AbortController();
     const t = setTimeout(() => controller.abort(), ${JSON.stringify(timeoutMs)});
@@ -192,6 +354,7 @@ async function fetchFromPage(client, sessionId, { url, method = 'GET', headers =
         headers: ${JSON.stringify(headers)},
         ${body !== undefined ? `body: ${JSON.stringify(body)},` : ''}
         credentials: 'same-origin',
+        cache: 'no-store',
         signal: controller.signal,
       });
       const buf = new Uint8Array(await res.arrayBuffer());
@@ -209,11 +372,11 @@ async function fetchFromPage(client, sessionId, { url, method = 'GET', headers =
       clearTimeout(t);
     }
   })()`;
-  const evalRes = await client.send('Runtime.evaluate', {
+  const evalRes = await tab.send('Runtime.evaluate', {
     expression: expr,
     awaitPromise: true,
     returnByValue: true,
-  }, sessionId, { timeoutMs: timeoutMs + 5000 });
+  }, { timeoutMs: timeoutMs + 5000 });
   if (evalRes.exceptionDetails) {
     throw new Error(evalRes.exceptionDetails.exception?.description || evalRes.exceptionDetails.text || 'In-page fetch failed');
   }
@@ -240,7 +403,10 @@ export class ProfileSession {
     this._chromeFactory = chromeFactory;
     this._client = null;
     this._isVisible = false;
-    this._connecting = null;
+    this._turn = Promise.resolve();
+    this._tabs = new Set();
+    this._opening = 0;
+    this._ended = false;
     this._touched = false;
   }
 
@@ -248,55 +414,117 @@ export class ProfileSession {
     return fs.existsSync(path.join(this.profileDir, 'Default', 'Cookies'));
   }
 
-  async _ensureClient({ visible = false } = {}) {
-    if (this._connecting) {
-      await this._connecting;
-    }
+  /** Starting and closing Chrome one after the other: two of them cannot share a profile. */
+  _inTurn(job) {
+    const turn = this._turn.then(job);
+    this._turn = turn.catch(() => {});
+    return turn;
+  }
 
-    if (this._client && !this._client._closed && this._client.ws?.readyState === WebSocket.OPEN) {
-      if (!visible || this._isVisible) return this._client;
-      await this._client.close();
-      this._client = null;
-      this._isVisible = false;
-    }
+  _isOpen(client) {
+    return Boolean(client) && !client._closed && client.ws?.readyState === WebSocket.OPEN;
+  }
 
-    const connectJob = (async () => {
-      ensureProfileDir(this.profileDir);
-      const lockState = inspectAndCleanLock(this.profileDir);
-
-      if (this._chromeFactory) {
-        const client = await this._chromeFactory({ profileDir: this.profileDir, visible });
-        this._client = client;
-        this._isVisible = visible;
-        return client;
-      }
-
-      if (lockState === 'alive') {
-        const wsUrl = readDevToolsWsUrl(this.profileDir);
-        if (wsUrl) {
-          try {
-            const existing = await connectToChrome(wsUrl, { userDataDir: this.profileDir, timeoutMs: 3000 });
-            await existing.send('Browser.getVersion', {}, undefined, { timeoutMs: 3000 });
-            this._client = existing;
-            this._isVisible = true;
-            return existing;
-          } catch {}
-        }
-        throw new Error(`Another Chrome instance is already using profile ${this.profileDir}. Close that window and try again.`);
-      }
-
-      const client = visible
-        ? await launchVisibleChrome({ userDataDir: this.profileDir, windowSize: '460,840' })
-        : await launchHeadlessChrome({ userDataDir: this.profileDir });
+  _ensureClient({ visible = false } = {}) {
+    return this._inTurn(async () => {
+      if (this._ended) throw new Error('The simulator was closed.');
+      if (this._isOpen(this._client) && (!visible || this._isVisible)) return this._client;
+      await this._dropClient();
+      const client = await this._connect(visible);
       this._client = client;
-      this._isVisible = visible;
+      // Without this Chrome does not tell when a tab is closed.
+      await client.send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
+      client.on('Target.targetDestroyed', () => this._quitIfIdle(client));
       return client;
-    })();
-
-    this._connecting = connectJob.finally(() => {
-      this._connecting = null;
     });
-    return this._connecting;
+  }
+
+  async _dropClient() {
+    const client = this._client;
+    this._client = null;
+    this._isVisible = false;
+    await client?.close().catch(() => {});
+  }
+
+  async _connect(visible) {
+    ensureProfileDir(this.profileDir);
+    const lockState = inspectAndCleanLock(this.profileDir);
+    this._isVisible = visible;
+
+    if (this._chromeFactory) return this._chromeFactory({ profileDir: this.profileDir, visible });
+
+    if (lockState === 'alive') {
+      const wsUrl = readDevToolsWsUrl(this.profileDir);
+      if (wsUrl) {
+        try {
+          const existing = await connectToChrome(wsUrl, { userDataDir: this.profileDir, timeoutMs: 3000 });
+          await existing.send('Browser.getVersion', {}, undefined, { timeoutMs: 3000 });
+          this._isVisible = true;
+          return existing;
+        } catch {}
+      }
+      throw new Error(`Another Chrome instance is already using profile ${this.profileDir}. Close that window and try again.`);
+    }
+
+    return visible
+      ? launchVisibleChrome({ userDataDir: this.profileDir, windowSize: '460,840' })
+      : launchHeadlessChrome({ userDataDir: this.profileDir });
+  }
+
+  /** On a Mac, Chrome goes on without windows. One that the SDK started ends with its last tab; the blank one of the start does not count. */
+  async _quitIfIdle(client) {
+    const isIdle = () => client === this._client && client.ownsProcess && this._isVisible && this._tabs.size === 0 && this._opening === 0;
+    if (!isIdle()) return;
+    if ((await pagesOf(client)).some(t => !BLANK_PAGES.has(t.url) && !t.url.startsWith('devtools://'))) return;
+    await this._inTurn(async () => {
+      if (isIdle()) await this._dropClient();
+    });
+  }
+
+  /** Asks Chrome, once more if the window it ran in was closed in the meantime. */
+  async _ask(method, params) {
+    const client = await this._ensureClient();
+    try {
+      return await client.send(method, params);
+    } catch (err) {
+      if (this._isOpen(client)) throw err;
+      return (await this._ensureClient()).send(method, params);
+    }
+  }
+
+  async _openTab({ network = false } = {}) {
+    this._touched = true;
+    this._opening++;
+    let tab;
+    try {
+      const client = await this._ensureClient({ visible: true });
+      const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
+      tab = await this._attachTab(client, targetId, { network });
+    } finally {
+      this._opening--;
+      if (!tab && this._client) this._quitIfIdle(this._client);
+    }
+    return tab;
+  }
+
+  async _attachTab(client, targetId, { network = false, browserContextId } = {}) {
+    const tab = new Tab(client, targetId, async gone => {
+      this._tabs.delete(gone);
+      await this._quitIfIdle(client);
+    });
+    this._tabs.add(tab);
+    try {
+      const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
+      tab.sessionId = sessionId;
+      await tab.send('Page.enable');
+      if (network) await tab.send('Network.enable');
+      tab._listen(await installTestOriginBridge(client, sessionId, this.testOriginMap, browserContextId));
+      return tab;
+    } catch (err) {
+      const wasClosed = tab.isClosed;
+      tab.close();
+      throw wasClosed ? windowClosed() : err;
+    }
   }
 
   async getCookiesForUrl(url, { onlyNames = null } = {}) {
@@ -308,8 +536,7 @@ export class ProfileSession {
     ) {
       return [];
     }
-    const client = await this._ensureClient({ visible: false });
-    const { cookies } = await client.send('Storage.getCookies');
+    const { cookies } = await this._ask('Storage.getCookies');
     return filterCookiesForUrl(cookies || [], url, { onlyNames });
   }
 
@@ -336,8 +563,7 @@ export class ProfileSession {
     }
     if (cdpCookies.length === 0) return;
     this._touched = true;
-    const client = await this._ensureClient({ visible: false });
-    await client.send('Storage.setCookies', { cookies: cdpCookies });
+    await this._ask('Storage.setCookies', { cookies: cdpCookies });
   }
 
   /**
@@ -345,32 +571,18 @@ export class ProfileSession {
    * Returns `{ promise, complete, cancel }` where `promise` resolves to boolean.
    */
   async startLoginWindow({ url, until = null, initialNavigation = true } = {}) {
-    this._touched = true;
-    const client = await this._ensureClient({ visible: true });
-    const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
-
-    await client.send('Page.enable', {}, sessionId);
-    const unsubBridge = await installTestOriginBridge(client, sessionId, this.testOriginMap);
-
+    const tab = await this._openTab();
     let settled = false;
-    const unsubs = [unsubBridge];
     let resolveOuter;
     const promise = new Promise(r => { resolveOuter = r; });
 
     const cleanupAndFinish = async result => {
       if (settled) return;
       settled = true;
-      for (const fn of unsubs) {
-        try { fn(); } catch {}
-      }
-      await closeTabOrWindowIfIdle(client, targetId);
-      if (client._closed && this._client === client) {
-        this._client = null;
-        this._isVisible = false;
-      }
+      await tab.close();
       resolveOuter(Boolean(result));
     };
+    tab.closed.then(() => cleanupAndFinish(false));
 
     // The page that was opened does not count, even when `until` covers it too (the home page of a site, say).
     // Coming back to it later does.
@@ -385,24 +597,17 @@ export class ProfileSession {
       await cleanupAndFinish(true);
     };
 
-    unsubs.push(
-      client.on('Page.frameNavigated', params => {
-        if (!params.frame?.parentId) checkUntil(params.frame?.url);
-      }),
-      client.on('Page.navigatedWithinDocument', params => {
-        checkUntil(params.url);
-      }),
-      client.on('Target.targetDestroyed', params => {
-        if (params.targetId === targetId) cleanupAndFinish(false);
-      })
-    );
-
-    const onWsClose = () => cleanupAndFinish(false);
-    client.ws?.addEventListener('close', onWsClose, { once: true });
-    unsubs.push(() => client.ws?.removeEventListener('close', onWsClose));
+    tab.on('Page.frameNavigated', params => {
+      if (!params.frame?.parentId) checkUntil(params.frame?.url);
+    });
+    tab.on('Page.navigatedWithinDocument', params => checkUntil(params.url));
 
     if (initialNavigation) {
-      await client.send('Page.navigate', { url }, sessionId);
+      await tab.send('Page.navigate', { url }).catch(async err => {
+        if (tab.isClosed) return;
+        await tab.close();
+        throw err;
+      });
     }
 
     return {
@@ -414,135 +619,99 @@ export class ProfileSession {
 
   /**
    * Opens a visible Chrome tab/window at `url` for a `cf-mitigated: challenge` response.
-   * Resolves to `{ fetchInPage(opts), close() }` once the main frame receives a non-challenged document response.
-   * Rejects if the user closes the window before passing the challenge.
+   * Resolves once the site lets the user in, rejects if the user closes the window before.
+   * It stays open until `close()`, or until the user closes it (`closed`): `fetchInPage` sends requests from it, `check` shows it again
+   * when the site asks once more.
    */
   async openChallengeWindow({ url } = {}) {
-    this._touched = true;
-    const client = await this._ensureClient({ visible: true });
-    const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
-
-    await client.send('Page.enable', {}, sessionId);
-    await client.send('Network.enable', {}, sessionId);
-    const unsubBridge = await installTestOriginBridge(client, sessionId, this.testOriginMap);
-
-    const { frameTree } = await client.send('Page.getFrameTree', {}, sessionId);
-    const mainFrameId = frameTree?.frame?.id;
-
-    let challengeSettled = false;
-    const unsubs = [unsubBridge];
-
-    const closeHandle = async () => {
-      for (const fn of unsubs) {
-        try { fn(); } catch {}
-      }
-      await closeTabOrWindowIfIdle(client, targetId);
-      if (client._closed && this._client === client) {
-        this._client = null;
-        this._isVisible = false;
-      }
-    };
-
+    const tab = await this._openTab({ network: true });
+    const page = new RequestPage(tab);
     try {
-      await new Promise((resolve, reject) => {
-        const failClosed = () => {
-          if (challengeSettled) return;
-          challengeSettled = true;
-          reject(Object.assign(new Error('Verification window closed by user.'), { closed: true }));
-        };
-
-        const onPassed = async () => {
-          if (challengeSettled) return;
-          challengeSettled = true;
-          // Allow document load & cookie commit to settle briefly
-          await new Promise(r => setTimeout(r, 150));
-          resolve();
-        };
-
-        unsubs.push(
-          client.on('Network.responseReceived', (params, evtSid) => {
-            if (evtSid !== sessionId || challengeSettled) return;
-            if (params.type !== 'Document') return;
-            if (mainFrameId && params.frameId !== mainFrameId) return;
-            const status = params.response?.status;
-            if (typeof status !== 'number' || (status >= 300 && status < 400)) return;
-            if (!isChallengeResponse(status, params.response?.headers)) {
-              onPassed();
-            }
-          }),
-          client.on('Target.targetDestroyed', params => {
-            if (params.targetId === targetId) failClosed();
-          })
-        );
-
-        const onWsClose = () => failClosed();
-        client.ws?.addEventListener('close', onWsClose, { once: true });
-        unsubs.push(() => client.ws?.removeEventListener('close', onWsClose));
-
-        client.send('Page.navigate', { url }, sessionId).catch(err => {
-          if (!challengeSettled) {
-            challengeSettled = true;
-            reject(err);
-          }
-        });
-      });
+      await page.check(url);
     } catch (err) {
-      await closeHandle();
+      await tab.close();
       throw err;
     }
 
+    let withoutLogin = null;
+    const forget = () => { withoutLogin = null; };
+    const sendWithoutLogin = async request => {
+      withoutLogin ??= this._openPageWithoutLogin(tab).then(opened => {
+        opened.tab.closed.then(forget);
+        return opened;
+      }, err => {
+        forget();
+        throw err;
+      });
+      return this._fetchWithoutLogin(await withoutLogin, request);
+    };
+
     return {
-      // The page has the login of the profile, so a request without login is sent from a window that only has the check's cookies.
-      fetchInPage: ({ login = false, ...request }) => login
-        ? fetchFromPage(client, sessionId, request)
-        : this._fetchWithoutLogin(client, request),
-      close: closeHandle,
+      closed: tab.closed,
+      // The page has the login of the profile, so a request without login is sent from one that only has the check's cookies.
+      fetchInPage: ({ login = false, timeoutMs = 45_000, ...request }) => login
+        ? page.fetch({ ...request, timeoutMs })
+        : sendWithoutLogin({ ...request, timeoutMs }),
+      check: async address => {
+        await tab.send('Page.bringToFront').catch(() => {});
+        await page.check(address);
+      },
+      close: () => tab.close(),
     };
   }
 
-  async _fetchWithoutLogin(client, request) {
+  /** A page with cookies of its own, out of sight where Chrome can do that, for as long as `owner` is open. */
+  async _openPageWithoutLogin(owner) {
+    const { client } = owner;
     const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
-    let unsubscribe = () => {};
+    const dispose = () => client.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
     try {
-      const { cookies } = await client.send('Storage.getCookies');
+      const { targetId } = await client.send('Target.createTarget', { url: 'about:blank', browserContextId, hidden: true })
+        .catch(() => client.send('Target.createTarget', { url: 'about:blank', browserContextId }));
+      const tab = await this._attachTab(client, targetId, { browserContextId });
+      owner.closed.then(() => tab.close());
+      tab.closed.then(dispose);
+      return Object.assign(new RequestPage(tab), { browserContextId });
+    } catch (err) {
+      await dispose();
+      throw err;
+    }
+  }
+
+  /** One at a time, each with nothing but the cookies of the check: what the site set for the one before is gone. */
+  _fetchWithoutLogin(page, request) {
+    const { browserContextId, tab } = page;
+    const deadline = Date.now() + request.timeoutMs;
+    const onlyPasses = async () => {
+      const { cookies } = await tab.client.send('Storage.getCookies');
       const passes = filterCookiesForUrl(cookies || [], new URL(request.url), { onlyNames: CHALLENGE_COOKIE_NAMES });
+      await tab.client.send('Storage.clearCookies', { browserContextId });
       if (passes.length > 0) {
-        await client.send('Storage.setCookies', {
+        await tab.client.send('Storage.setCookies', {
           browserContextId,
           cookies: passes.map(({ name, value, domain, path: cookiePath, secure, httpOnly, sameSite }) =>
             ({ name, value, domain, path: cookiePath, secure, httpOnly, sameSite })),
         });
       }
-      const { targetId } = await client.send('Target.createTarget', { url: 'about:blank', browserContextId });
-      const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
-      await client.send('Page.enable', {}, sessionId);
-      unsubscribe = await installTestOriginBridge(client, sessionId, this.testOriginMap, browserContextId);
-      const loaded = new Promise(resolve => {
-        const off = client.on('Page.domContentEventFired', (_, from) => {
-          if (from !== sessionId) return;
-          off();
-          resolve();
-        });
-      });
-      await client.send('Page.navigate', { url: new URL('/', request.url).href }, sessionId);
-      await Promise.race([loaded, new Promise(r => setTimeout(r, 15_000).unref())]);
-      return await fetchFromPage(client, sessionId, request);
-    } finally {
-      unsubscribe();
-      await client.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
-    }
+    };
+    return page.alone(async () => {
+      await onlyPasses();
+      if (!await page.isHome(request.url)) {
+        await page.goHome(request);
+        await onlyPasses();
+      }
+      return fetchFromPage(tab, { ...request, timeoutMs: Math.max(1, deadline - Date.now()) });
+    });
   }
 
+  /** Ends for good. A Chrome that was already running stays, without the tabs of the SDK. */
   async close() {
-    if (this._connecting) {
-      await this._connecting.catch(() => {});
-    }
-    if (this._client) {
-      const c = this._client;
-      this._client = null;
-      this._isVisible = false;
-      await c.close().catch(() => {});
-    }
+    this._ended = true;
+    await this._inTurn(async () => {
+      const tabs = [...this._tabs];
+      if (this._client && !this._client.ownsProcess) await Promise.all(tabs.map(tab => tab.close()));
+      await this._dropClient();
+      await Promise.all(tabs.map(tab => tab.close()));
+    });
   }
 }

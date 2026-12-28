@@ -960,6 +960,7 @@ export async function startSimulatorServer({
       sseClients.clear();
       await embedResolver.dispose();
       if (activeLogin) activeLogin.cancel();
+      await challengeCoordinator.close();
       await profileSession.close().catch(() => {});
       await Promise.all([
         new Promise(r => appServer.close(() => r())),

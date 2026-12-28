@@ -52,11 +52,19 @@ Without `--lang` it uses the default language of `i18n.json`.
 
 ## Log in or pass a check (`login`)
 
-Opens a visible Chrome window to log in to a site or to pass its check for humans. `dev` and `run` use the cookies afterwards. They are kept in a profile of its own, `~/.tideapp/chrome` (`TIDEAPP_PROFILE` changes it), which only your account can read.
+Opens a visible Chrome window to log in to a site or to pass its check for humans. Closing its tab, or pressing Enter in the terminal, ends the command. The cookies are kept in a profile of its own, `~/.tideapp/chrome` (`TIDEAPP_PROFILE` changes it), which only your account can read.
 
 ```bash
 node sdk/bin/tideapp.mjs login ./my-app https://site.example/login [--until https://site.example/me]
 ```
+
+`dev` and `run` use a login afterwards. The pass of a check for humans may not work again: it expires, and many sites accept it only from the browser that passed it. When `dev` meets a check, it opens a window, and if the site refuses the simulator after that, sends the requests to it from this window. The window stays open until `dev` ends; when you close it, the next check opens a new one. `run` cannot do that. The message of a `verification` error tells what happened:
+
+| Message | What to do |
+|---|---|
+| the check has not been passed yet | run the `tideapp login` command it shows |
+| the site refused the pass | pass the check again; if it is refused again, the site does not accept the simulator: test on a phone in dev mode (`push`) |
+| the check was passed, but the request in the page of Chrome failed | read the reason at its end |
 
 ## Automated run (`run`)
 

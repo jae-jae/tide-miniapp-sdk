@@ -87,62 +87,99 @@ function siteKeyForUrl(hostname, allowedHosts) {
   return best || lower;
 }
 
+/**
+ * The checks of all sites. The page of a passed check stays open until `close()`, or until the user closes it:
+ * a site that refuses the simulator although the check was passed gets its requests from there (`needed`).
+ */
 export class ChallengeCoordinator {
   constructor() {
     this._sites = new Map();
+    this._ended = false;
   }
 
   _state(siteKey) {
     let s = this._sites.get(siteKey);
     if (!s) {
-      s = { inflight: null, blockedUntil: 0, now: Date.now };
+      s = { inflight: null, blockedUntil: 0, page: null };
       this._sites.set(siteKey, s);
     }
     return s;
   }
 
-  /** Whether a page of a site's check is open. */
+  /** Whether a site waits for its check. */
   get active() {
     return [...this._sites.values()].some(s => s.inflight);
   }
 
-  async acquire(siteKey, opener, nowMs = Date.now()) {
+  /** The open page of a passed check. */
+  page(siteKey) {
+    return this._sites.get(siteKey)?.page ?? null;
+  }
+
+  /** The page that has to send the requests of this site, if there is one. Waits for a check that is under way. */
+  async neededPage(siteKey) {
+    const st = this._sites.get(siteKey);
+    if (!st?.page?.needed) return null;
+    await st.inflight;
+    return st.page;
+  }
+
+  /**
+   * Has the check of a site passed and returns its page. Several requests share one check: `after` is the number of passed checks
+   * (`page.passes`) the request already knew of when the site refused it.
+   */
+  async acquire(siteKey, { url, open, after = 0 }) {
     const st = this._state(siteKey);
-    if (nowMs < st.blockedUntil) {
-      throw new TideFetchError('verification', `Site verification for ${siteKey} was recently cancelled.`);
+    if (this._ended) throw new TideFetchError('verification', 'The simulator was closed.');
+    if (st.inflight) return st.inflight;
+    if (st.page && st.page.passes > after) return st.page;
+    if (Date.now() < st.blockedUntil) {
+      throw new TideFetchError('verification', `The verification window of ${siteKey} was closed a moment ago. Try again.`);
     }
 
-    if (!st.inflight) {
-      let refCount = 0;
-      let closed = false;
-      const job = (async () => {
-        try {
-          const handle = await opener();
-          return {
-            fetchInPage: req => handle.fetchInPage(req),
-            retain() { refCount++; },
-            async release() {
-              refCount = Math.max(0, refCount - 1);
-              if (refCount === 0 && !closed) {
-                closed = true;
-                await handle.close?.().catch(() => {});
-              }
-            },
-          };
-        } catch (err) {
-          st.blockedUntil = Date.now() + CHALLENGE_COOLDOWN_MS;
-          if (err instanceof TideFetchError) throw err;
-          throw new TideFetchError('verification', err?.message || `Verification failed for ${siteKey}.`);
-        } finally {
-          st.inflight = null;
+    st.inflight = (async () => {
+      try {
+        if (st.page) {
+          await st.page.check(url);
+          st.page.passes++;
+        } else {
+          this._keep(st, await open({ url, siteKey }));
         }
-      })();
-      st.inflight = job;
-    }
+        return st.page;
+      } catch (err) {
+        st.blockedUntil = Date.now() + CHALLENGE_COOLDOWN_MS;
+        if (err instanceof TideFetchError) throw err;
+        throw new TideFetchError('verification', err?.closed
+          ? `The verification window of ${siteKey} was closed before the check was passed.`
+          : `The verification window of ${siteKey} failed: ${err?.message || err}`);
+      } finally {
+        st.inflight = null;
+      }
+    })();
+    return st.inflight;
+  }
 
-    const leased = await st.inflight;
-    leased.retain();
-    return leased;
+  _keep(st, handle) {
+    const page = {
+      passes: 1,
+      needed: false,
+      fetchInPage: request => handle.fetchInPage(request),
+      check: url => handle.check(url),
+      close: async () => { await handle.close?.(); },
+    };
+    st.page = page;
+    handle.closed?.then(() => {
+      if (st.page !== page) return;
+      st.page = null;
+      st.blockedUntil = Date.now() + CHALLENGE_COOLDOWN_MS;
+    });
+  }
+
+  async close() {
+    this._ended = true;
+    const pages = [...this._sites.values()].map(s => s.page).filter(Boolean);
+    this._sites.clear();
+    await Promise.all(pages.map(page => page.close().catch(() => {})));
   }
 }
 
@@ -189,6 +226,17 @@ async function readLimitedBody(response, maxBytes, signal) {
   return Buffer.concat(chunks, total);
 }
 
+/** `promise`, or the reason of the abort as soon as there is one. */
+function untilAborted(signal, promise) {
+  promise.catch(() => {});
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 /**
  * Executes a `tide.fetch` call following every rule in MiniApps/SPEC.md.
  * `testOriginMap` is strictly for offline unit tests to route declared https:// hosts to local http://127.0.0.1:<port> servers
@@ -215,6 +263,7 @@ export async function executeTideFetch(options, manifest, internal = {}) {
   if (!ALLOWED_METHODS.has(method)) {
     throw new TideFetchError('bad_request', `Unsupported HTTP method: ${method}`);
   }
+  const requestedMethod = method;
 
   let body = options?.body;
   if (body !== undefined && body !== null) {
@@ -260,7 +309,7 @@ export async function executeTideFetch(options, manifest, internal = {}) {
   const maxBytes = internal.maxBytes ?? FETCH_MAX_BYTES;
   const testOriginMap = internal.testOriginMap;
   const cookieJar = internal.cookieJar;
-  const challengeCoordinator = internal.challengeCoordinator;
+  const challengeCoordinator = internal.challengeCoordinator ?? new ChallengeCoordinator();
   const openChallenge = internal.openChallenge;
   const headless = Boolean(internal.headless);
   const appDir = internal.appDir || '.';
@@ -287,22 +336,102 @@ export async function executeTideFetch(options, manifest, internal = {}) {
 
   startTimer();
 
-  let activeChallenge = null;
-  let challengedOnce = false;
+  let siteKey = siteKeyForUrl(currentUrl.hostname, allowedHosts);
+  /** What this request already did about a check of the site. */
+  let sentAgain = false;
+  let askedForCheck = false;
+
+  // As in Tide, only the address of a GET request can be opened to show the check.
+  const checkUrl = () => requestedMethod === 'GET' ? currentUrl.href : `${currentUrl.origin}/`;
+
+  const refusedMessage = () =>
+    `${currentUrl.hostname} refused the pass of its verification and asks again (${currentUrl.href}). The pass may have expired, `
+    + 'or the site does not accept the simulator. '
+    + (headless ? `Pass the check again with: tideapp login "${appDir}" "${checkUrl()}". If that does not help, test` : 'Try again, or test')
+    + ' on a phone in dev mode: tideapp push.';
+
+  /** Has the user pass the check, which does not count as time of the request. Once per site: a second refusal is an answer. */
+  const askForCheck = async after => {
+    if (askedForCheck) throw new TideFetchError('verification', refusedMessage());
+    askedForCheck = true;
+    pauseTimer();
+    try {
+      return await challengeCoordinator.acquire(siteKey, { url: checkUrl(), open: openChallenge, after });
+    } finally {
+      startTimer();
+    }
+  };
+
+  const reply = (status, address, rawHeaders, rawBytes) => ({
+    status,
+    url: address.href,
+    headers: sanitizeResponseHeaders(rawHeaders),
+    ...(responseType === 'base64' ? { base64: rawBytes.toString('base64') } : { text: rawBytes.toString('utf8') }),
+  });
+
+  /** Sends the request from the page in which the user passed the check. */
+  const sendFromPage = async page => {
+    while (true) {
+      const passes = page.passes;
+      let sent;
+      try {
+        sent = await untilAborted(controller.signal, page.fetchInPage({
+          url: currentUrl.href,
+          method,
+          headers: sanitizeRequestHeaders(options?.headers),
+          body,
+          login: hasLogin && credentials !== 'omit',
+          timeoutMs: Math.max(1, remainingMs - (Date.now() - phaseStartedAt)),
+        }));
+      } catch (err) {
+        if (err instanceof TideFetchError) throw err;
+        sent = { ok: false, message: err?.message || String(err) };
+      }
+      if (!sent?.ok) {
+        if (sent?.name === 'AbortError') throw new TideFetchError('timeout', `Request timed out after ${timeoutMs} ms.`);
+        throw new TideFetchError(
+          'verification',
+          `The verification of ${currentUrl.hostname} was passed, but the request in the page of Chrome failed (${currentUrl.href}): ${sent?.message || 'no answer'}`
+        );
+      }
+      if (isChallengeResponse(sent.status, sent.headers)) {
+        page = await askForCheck(passes);
+        continue;
+      }
+
+      let finalUrl;
+      try {
+        finalUrl = new URL(sent.url || currentUrl.href);
+      } catch {
+        throw new TideFetchError('network', `Invalid URL after in-page fetch: ${sent.url}`);
+      }
+      validateFetchUrlPolicy(finalUrl, allowedHosts);
+      const rawBytes = Buffer.from(sent.base64 || '', 'base64');
+      if (rawBytes.length > maxBytes) {
+        throw new TideFetchError('too_large', `Response body exceeds ${maxBytes} byte limit.`);
+      }
+      return reply(sent.status, finalUrl, sent.headers, rawBytes);
+    }
+  };
 
   try {
     let redirects = 0;
 
     while (true) {
+      if (challengeCoordinator.page(siteKey)?.needed) {
+        pauseTimer();
+        const page = await challengeCoordinator.neededPage(siteKey).finally(startTimer);
+        if (page) return await sendFromPage(page);
+      }
+
+      let sentPass = false;
       const hopHeaders = { ...baseHeaders };
       if (cookieJar) {
-        if (hasLogin && credentials !== 'omit') {
-          const matched = await cookieJar.getCookiesForUrl(currentUrl);
-          if (matched.length > 0) hopHeaders.cookie = formatCookieHeader(matched);
-        } else {
-          const matched = await cookieJar.getCookiesForUrl(currentUrl, { onlyNames: CHALLENGE_COOKIE_NAMES });
-          if (matched.length > 0) hopHeaders.cookie = formatCookieHeader(matched);
-        }
+        const matched = hasLogin && credentials !== 'omit'
+          ? await cookieJar.getCookiesForUrl(currentUrl)
+          : await cookieJar.getCookiesForUrl(currentUrl, { onlyNames: CHALLENGE_COOKIE_NAMES });
+        if (matched.length > 0) hopHeaders.cookie = formatCookieHeader(matched);
+        sentPass = matched.some(cookie => cookie.name === 'cf_clearance');
       }
 
       const transportUrl = testOriginMap?.[currentUrl.hostname]
@@ -338,57 +467,23 @@ export async function executeTideFetch(options, manifest, internal = {}) {
         await res.body?.cancel?.().catch(() => {});
 
         if (headless || !openChallenge) {
-          throw new TideFetchError(
-            'verification',
-            `Site verification required for ${currentUrl.href}. Run: tideapp login "${appDir}" "${currentUrl.href}"`
-          );
+          throw new TideFetchError('verification', sentPass
+            ? refusedMessage()
+            : `${currentUrl.hostname} wants to check that a person is there, and the check has not been passed yet. Run: tideapp login "${appDir}" "${checkUrl()}"`);
         }
 
-        if (!challengedOnce) {
-          challengedOnce = true;
-          pauseTimer();
-          const siteKey = siteKeyForUrl(currentUrl.hostname, allowedHosts);
-          const coordinator = challengeCoordinator || new ChallengeCoordinator();
-          activeChallenge = await coordinator.acquire(siteKey, () => openChallenge({ url: currentUrl.href, siteKey }));
-          // Reset controller if needed (cannot abort already-aborted) and resume remaining timeout
-          startTimer();
-          continue;
+        const open = challengeCoordinator.page(siteKey);
+        if (!sentAgain) {
+          sentAgain = true;
+          if (!open) await askForCheck(0);
+          // The pass is in the profile now, and may be all the site wants.
+          if (!open || !sentPass) continue;
         }
-
-        // Plain retry after passing verification is still challenged: run fetch inside the verified Chrome page
-        if (activeChallenge?.fetchInPage) {
-          const inPageHeaders = sanitizeRequestHeaders(options?.headers);
-          const pageRes = await activeChallenge.fetchInPage({
-            url: currentUrl.href,
-            method,
-            headers: inPageHeaders,
-            body: method === 'GET' || method === 'HEAD' ? undefined : body,
-            login: hasLogin && credentials !== 'omit',
-            timeoutMs: Math.max(1000, remainingMs),
-          });
-          if (!pageRes || !pageRes.ok || isChallengeResponse(pageRes.status, pageRes.headers)) {
-            throw new TideFetchError('verification', `Site verification failed for ${currentUrl.href}.`);
-          }
-          let finalUrl;
-          try {
-            finalUrl = new URL(pageRes.url || currentUrl.href);
-          } catch {
-            throw new TideFetchError('network', `Invalid URL after in-page fetch: ${pageRes.url}`);
-          }
-          validateFetchUrlPolicy(finalUrl, allowedHosts);
-
-          const rawBytes = Buffer.from(pageRes.base64 || '', 'base64');
-          if (rawBytes.length > maxBytes) {
-            throw new TideFetchError('too_large', `Response body exceeds ${maxBytes} byte limit.`);
-          }
-          const headers = sanitizeResponseHeaders(pageRes.headers);
-          if (responseType === 'base64') {
-            return { status: pageRes.status, url: finalUrl.href, headers, base64: rawBytes.toString('base64') };
-          }
-          return { status: pageRes.status, url: finalUrl.href, headers, text: rawBytes.toString('utf8') };
+        if (!open) {
+          throw new TideFetchError('verification', `The verification window of ${siteKey} was closed. Try again.`);
         }
-
-        throw new TideFetchError('verification', `Site verification required for ${currentUrl.href}.`);
+        open.needed = true;
+        continue;
       }
 
       if ([301, 302, 303, 307, 308].includes(res.status)) {
@@ -415,31 +510,21 @@ export async function executeTideFetch(options, manifest, internal = {}) {
             body = undefined;
           }
           currentUrl = nextUrl;
+          const nextKey = siteKeyForUrl(nextUrl.hostname, allowedHosts);
+          if (nextKey !== siteKey) {
+            siteKey = nextKey;
+            sentAgain = false;
+            askedForCheck = false;
+          }
           continue;
         }
       }
 
       const rawBytes = await readLimitedBody(res, maxBytes, controller.signal);
-      const headers = sanitizeResponseHeaders(res.headers);
-      if (responseType === 'base64') {
-        return {
-          status: res.status,
-          url: currentUrl.href,
-          headers,
-          base64: rawBytes.toString('base64'),
-        };
-      }
-      return {
-        status: res.status,
-        url: currentUrl.href,
-        headers,
-        text: rawBytes.toString('utf8'),
-      };
+      return reply(res.status, currentUrl, res.headers, rawBytes);
     }
   } finally {
     clearTimeout(timer);
-    if (activeChallenge) {
-      await activeChallenge.release().catch(() => {});
-    }
+    if (!internal.challengeCoordinator) await challengeCoordinator.close();
   }
 }
