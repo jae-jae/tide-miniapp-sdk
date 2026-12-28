@@ -32,7 +32,7 @@ A path that is absolute, contains `..` or `\`, or appears twice makes the packag
 | `author` | optional | up to 60 characters |
 | `icon` | optional | path of a square PNG in the package, 180–1024 px. Without one Tide draws the first letter. |
 | `entry` | optional | path of the first page; default `index.html` |
-| `hosts` | optional | sites `tide.fetch` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
+| `hosts` | optional | sites `tide.fetch` and `tide.image` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
 | `capabilities` | optional | any of `"player"` (use `tide.player`) and `"login"` (requests to `hosts` carry the user's login, and `tide.login` works) |
 | `background` | optional | `{ "light": "#rrggbb", "dark": "#rrggbb" }`, drawn behind the status bar and while loading. A page that changes its colour while it runs sets `<meta name="theme-color">`, and the status bar follows |
 
@@ -103,6 +103,7 @@ A subscription adds several mini apps with one link, and keeps them up to date. 
 ## Page environment
 
 - Files are served from the mini app's own origin; `/x/y.js` is the file `x/y.js`. A missing file is a 404. There is no fallback to the entry page.
+  The folder `__tide__` belongs to Tide (`tide.image`): a file of the package in it is never served, and `tideapp check` refuses it.
 - Content Security Policy, sent with every file:
   `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
   So: no inline `<script>`, no `onclick=""`, no CDN, no `eval`. Pictures may come from any site.
@@ -119,11 +120,12 @@ A subscription adds several mini apps with one link, and keeps them up to date. 
 
 ## `tide`
 
-Every function except `tide.t` returns a Promise. A failure rejects with an `Error` that has a `code`:
+Every function except `tide.t` and `tide.image` returns a Promise. A failure rejects with an `Error` that has a `code`:
 `bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, or the capability is not declared), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ### `tide.version`, `tide.platform`
-`3`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+`4`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.image === 'function'` (since `4`).
 
 ### `tide.t(key, values?)` → string, `tide.locale`
 The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
@@ -149,6 +151,26 @@ Reads a declared site without CORS. HTTPS on port 443 only, at most 8 MB, redire
   `verification`; show a button to try again. Several calls to one site share one check. A site can still refuse afterwards.
 - Pictures loaded with `<img>` carry no login. For a picture that needs one, use `responseType: 'base64'` and a `data:` address.
 - `url` is the address after redirects. `headers` has lower-case names. A 404 or 500 is a normal result; check `status`.
+
+### `tide.image(url, { referer })` → string
+The address of a picture that its site only gives to its own pages: those that answer 403 to a plain `<img>`, as they look at the `Referer`.
+It comes at once (no Promise) and works wherever a picture does: `<img>`, also with `loading="lazy"`, `background-image`, a canvas, which can be read afterwards.
+```js
+const src = typeof tide.image === 'function' ? tide.image(item.thumb, { referer: 'https://www.site.example/' }) : 'placeholder.svg';
+```
+- `url` is the picture, `referer` the page it is shown on; it is sent as given, without `#…`. Both have to be on sites in `hosts`, HTTPS on port 443, and so does every
+  redirect (at most 10). An argument that is not a full address throws `bad_request` at once. Everything else is checked each time the picture is loaded, so
+  an address that was saved does not outlive a site that left `hosts`.
+- A failure is the `error` event of the `<img>`. The log says why, with the name of the site and no address.
+- Pictures only: status 200 and a `content-type` of `image/…`. SVG is refused, as it is a document that can hold scripts; so is a picture sent as `application/octet-stream`.
+- No login is sent, not even with `login`, and no cookie is kept: as with `credentials: 'omit'`, only the cookies of a passed check go along. A picture does not open such a check:
+  call `tide.fetch` for the site, then load the picture again.
+- At most 20 MB per picture, 30 seconds without data, 120 seconds in all, and 6 at once per mini app: the others wait their turn.
+- The bytes are shown as they arrive. An `<img>` that gets another address or is taken out of the page stops loading; put back, it starts again. Pictures pause while the
+  mini app is closed but kept in memory.
+- Tide keeps the pictures on the device for as long as the site's cache headers allow: up to 160 MB per mini app, single ones up to about 8 MB. They count as its cache: the user
+  can clear them, and they go when the mini app is removed. `tide.cache.clear()` leaves them.
+- For pictures any page may show, use their own address in `<img src>`. The address made here is for this mini app only: do not give it to `tide.fetch`, `tide.openURL` or the player.
 
 ### `tide.openURL(url)`
 Opens an http(s) page in a normal browser tab and leaves the mini app.
@@ -203,7 +225,9 @@ await tide.player.close();
 ## Host protocol (for the two implementations, not for mini apps)
 
 Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ list, title, titles, index, position }`, `player.go` `{ index }`, `player.close`, `log` `{ level, message }`,
-`login` `{ url, until? }` → boolean, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`.
+`login` `{ url, until? }` → boolean, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
+`image.stop` `{ addresses }`: no `<img>` shows these pictures any more. WebKit would go on loading them, so the host ends the requests; Chrome does it by itself.
+`tide.image` gives `/__tide__/image?url=…&referer=…`, both percent-encoded. The host answers it with GET, for pages of the mini app only, and trusts nothing in it.
 `__tideHost` also carries `locale` and `strings`: the texts for that language, with the missing ones filled in from `default`.
 The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
 Calls are accepted only from the main frame of the mini app's own origin.

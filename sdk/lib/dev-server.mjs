@@ -14,6 +14,7 @@ import {
   validateFetchUrlPolicy,
 } from './fetch-proxy.mjs';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls.mjs';
+import { IMAGE_PATH, ImageServer, RESERVED_FOLDER } from './image-proxy.mjs';
 import { describeOriginMap, fetchThroughMap } from './origin-map.mjs';
 import { ProfileSession } from './profile.mjs';
 import { playerHeight, SCREEN_SIZES } from './screen-size.mjs';
@@ -205,6 +206,7 @@ export async function startSimulatorServer({
   let nextLogin = null;
 
   const embedResolver = new EmbedResolver({ originMap: testOriginMap });
+  const images = new ImageServer({ cookieJar: profileSession, testOriginMap, onFailure: message => addLog('warn', message, 'image') });
 
   let i18n = readI18n();
   let locale = lang ?? i18n?.default ?? 'en';
@@ -282,6 +284,11 @@ export async function startSimulatorServer({
       return;
     }
 
+    if (reqUrl.pathname === IMAGE_PATH && req.method === 'GET') {
+      images.answer(req, res, reqUrl.searchParams, manifest, { 'Content-Security-Policy': APP_CSP, 'X-Content-Type-Options': 'nosniff' });
+      return;
+    }
+
     if (reqUrl.pathname === '/__tide_runtime__/simulator.css') {
       res.writeHead(200, {
         'Content-Type': 'text/css; charset=utf-8',
@@ -331,7 +338,7 @@ export async function startSimulatorServer({
       addLog('error', `404 (invalid path): /${relPath}`);
       return;
     }
-    if (classified.ignored) {
+    if (classified.ignored || classified.path.split('/')[0] === RESERVED_FOLDER) {
       res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
       res.end('Not Found');
       return;
@@ -492,6 +499,13 @@ export async function startSimulatorServer({
 
       if (op === 'log') {
         addLog(data.level || 'error', data.message || '');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, value: true }));
+        return;
+      }
+
+      // Chrome has already stopped them; WebKit does not.
+      if (op === 'image.stop') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, value: true }));
         return;
@@ -1017,7 +1031,7 @@ export async function startDevCommand({ dir, port = 0, dark = false, lang = unde
   console.log(`  App Origin: ${srv.appOrigin}/`);
   if (testOriginMap) {
     console.log(`  Mock data:  ${describeOriginMap(testOriginMap)}`);
-    console.log('              with a temporary profile, without your logins. Pictures (<img>) are loaded by your browser, from the real site.');
+    console.log('              with a temporary profile, without your logins. Pictures (<img>) are loaded by your browser, from the real site, except those of tide.image.');
   }
   console.log(`Press Ctrl+C to stop.`);
 

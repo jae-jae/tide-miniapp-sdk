@@ -115,6 +115,46 @@
     },
   });
 
+  // ----- pictures: an address of the mini app itself. The host requests the picture, and checks both sites each time it does -----
+  const picture = '/__tide__/image?', taken = new WeakMap();
+  // WebKit goes on loading a picture that no <img> shows any more, in place of the ones on screen. So the host is told to stop, and
+  // an <img> that was taken out of the page before its picture was there gets its address back when it returns.
+  const watchPictures = records => {
+    const left = new Set();
+    const each = (nodes, use) => { for (const node of nodes) if (node.nodeType === 1) for (const img of node.tagName === 'IMG' ? [node] : node.querySelectorAll('img')) use(img); };
+    for (const { type, target, oldValue, removedNodes, addedNodes } of records) {
+      if (type === 'attributes') {
+        if (oldValue?.startsWith(picture)) left.add(oldValue);
+        if (target.hasAttribute('src')) taken.delete(target);
+        continue;
+      }
+      each(removedNodes, img => {
+        const src = img.getAttribute('src');
+        if (img.isConnected || img.complete || !src?.startsWith(picture)) return;
+        taken.set(img, src);
+        img.removeAttribute('src');
+        left.add(src);
+      });
+      each(addedNodes, img => {
+        if (!img.isConnected || !taken.has(img)) return;
+        if (!img.hasAttribute('src')) img.setAttribute('src', taken.get(img));
+        taken.delete(img);
+      });
+    }
+    if (left.size) for (const img of document.images) left.delete(img.getAttribute('src'));
+    if (left.size) host.call('image.stop', { addresses: [...left] }).catch(() => {});
+  };
+  let watcher = null;
+  const image = (url, options) => {
+    if (options?.referer == null) bad('image needs a referer: the address of a page the site shows the picture on.');
+    const made = `${picture}url=${encodeURIComponent(address(url))}&referer=${encodeURIComponent(address(options.referer))}`;
+    if (!watcher) {
+      watcher = new MutationObserver(watchPictures);
+      watcher.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'], attributeOldValue: true });
+    }
+    return made;
+  };
+
   // ----- log: the user can copy it from the mini app's menu and hand it to whoever maintains the app -----
   const report = (level, message) => { host.call('log', { level, message: String(message).slice(0, 4000) }).catch(() => {}); };
   // WebKit's stack has only the places, Chrome's starts with the message.
@@ -132,7 +172,8 @@
   }
   addEventListener('error', e => {
     const file = e.target !== window && (e.target?.src || e.target?.href);
-    // A picture that a site no longer has is no fault of the mini app.
+    // The host has already logged why a picture of tide.image did not come. One that a site no longer has is no fault of the mini app.
+    if (file && String(file).includes(picture)) return;
     if (file) report(e.target.tagName === 'IMG' ? 'warn' : 'error', `Could not load ${file}`);
     else report('error', e.error ? describe(e.error) : e.message);
   }, true);
@@ -169,12 +210,13 @@
 
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 3,
+    version: 4,
     platform: host.platform,
     locale: host.locale,
     t,
     fetch: async (url, options) => call('fetch', { url: address(url), method: options?.method, headers: options?.headers,
       body: options?.body, timeout: options?.timeout, responseType: options?.responseType, credentials: options?.credentials }),
+    image,
     openURL: async url => call('openURL', { url: address(url) }),
     login: async (url, options) => call('login', { url: address(url), ...(options?.until ? { until: address(options.until) } : {}) }),
     cache,

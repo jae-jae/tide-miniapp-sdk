@@ -22,7 +22,7 @@ All commands below assume the working directory is the mini app bundle folder co
    ```
    Look at every screenshot in the output folder (light and dark, and every language). Run it at least once with `--size narrow` (320 points: an iPhone set to larger text, or a small window on an iPad); `small`, `large` and `<width>x<height>` work too. The status bar and the safe area stay those of an iPhone without a home button in every size. Fix layout overlap, clipping, missing states, or contrast issues.
    If a site needs a login or human verification (`cf-mitigated: challenge`) during development, `tideapp run` (headless) cannot open a window and will fail with `verification` (or `tide.login` will return `false`). Ask the user to run `node sdk/bin/tideapp.mjs login my-app <url>` in a visible Chrome window once; the SDK keeps the cookies in `~/.tideapp/chrome` (`TIDEAPP_PROFILE` overrides it). Later `run` and `dev` sessions reuse a login. The pass of a human verification is not certain to work again: it expires, and many sites tie it to the browser that passed it, so they refuse `run`. `dev` then sends the requests from the Chrome window of the verification, which stays open until `dev` ends: leave it open. The message of the `verification` error says which case it is; if the site keeps refusing, test with mock data or on the phone (step 8). `dev` prints a line each time a check waits for the user: tell them to go to the Chrome window. If `login` says that Chrome runs without a window, stop the command it names first. Steps can pass although no data came: look at `N fetch call(s) returned verification` in the summary of `run` (`verificationCalls` in `report.json`).
-   **Mock data**: for states the real site does not show on demand (an account with content, an empty list, a check for humans, a 429, an error), write a small server and give it to `run` or `dev`: `--map site.example=http://127.0.0.1:4000`. `docs/MOCK.md` has a complete one and the rules. It uses an empty profile of its own, never the user's logins. In `dev`, `<img>` still loads from the real site. A run with `--map` says nothing about the real site (its summary says `with mock data`): also run without it, and tell the user which of the two you did.
+   **Mock data**: for states the real site does not show on demand (an account with content, an empty list, a check for humans, a 429, an error), write a small server and give it to `run` or `dev`: `--map site.example=http://127.0.0.1:4000`. `docs/MOCK.md` has a complete one and the rules. It uses an empty profile of its own, never the user's logins. In `dev`, `<img>` still loads from the real site, except pictures of `tide.image`. A run with `--map` says nothing about the real site (its summary says `with mock data`): also run without it, and tell the user which of the two you did.
 7. **Validate & package**:
    ```bash
    node sdk/bin/tideapp.mjs check my-app [--json]
@@ -63,11 +63,11 @@ Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in head
 
 ## 2. `tide` API Reference
 
-Every method returns a `Promise` and rejects with `Error` having `.code`: `bad_request`, `denied`, `verification`, `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
+Every method except `tide.t` and `tide.image` returns a `Promise` and rejects with `Error` having `.code`: `bad_request`, `denied`, `verification`, `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ```js
 // Runtime info (do not branch logic on platform except for diagnostics)
-tide.version;  // 3
+tide.version;  // 4
 tide.platform; // 'ios' | 'simulator'
 
 // Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
@@ -85,6 +85,20 @@ const data = JSON.parse(res.text); // res.headers has lower-case keys (set-cooki
 // Open an external http(s) page in a normal browser tab (leaves the mini app)
 await tide.openURL('https://example.com/article');
 ```
+
+### `tide.image`
+Use it when a site's pictures stay empty in a plain `<img>` and the site answers 403: many galleries and comic sites only give pictures to their own pages (`Referer`).
+Test it on the computer: `curl -sI <picture>` against `curl -sI -e https://www.site.example/ <picture>`.
+```js
+// At once, no await. Declare the site of the pictures and the site of the referer in "hosts".
+img.src = tide.image('https://img.site.example/1.jpg', { referer: 'https://www.site.example/works/1' });
+img.addEventListener('error', () => img.classList.add('failed')); // the log says why, such as "img.site.example answered 403"
+```
+- **Older Tide**: the function may be missing. Check `typeof tide.image === 'function'` once, and show a placeholder and a hint to update Tide otherwise.
+- Pictures any page may show keep their own address in `<img src>`: nothing has to be declared for them.
+- Use `loading="lazy"` and small previews in lists: 6 pictures load at once per mini app. Do not fetch pictures as base64.
+- Not for SVG, for more than 20 MB, or for pictures that need a login (those: `tide.fetch` with `responseType: 'base64'`).
+- It does not open a check for humans. If the site has one, a `tide.fetch` to the picture's site shows it; load the picture again afterwards. When a site refuses the simulator even after its check, its pictures only come on the phone.
 
 ### `tide.t` and `i18n.json`
 `i18n.json` sits next to `tideapp.json`, with one flat list of texts per language. `default` holds every text and fills the gaps of the others:
@@ -204,6 +218,7 @@ await tide.player.close();
 - **CDN dependencies**: `script-src 'self'` and `connect-src 'self'` block external JS/CSS/fonts/fetch. Bundle everything locally (plain JS/CSS is fast and small).
 - **Undeclared hosts**: `tide.fetch` rejects any domain (and any redirect target) not listed in `tideapp.json` `hosts`. Declare parent domains (e.g. `example.com` covers `api.example.com`).
 - **Chrome-only APIs**: Simulator runs in Chrome, but the real app runs in **iOS 26 WebKit**. Avoid Chrome-only CSS/JS (e.g. `Navigation` API, WebUSB/WebSerial, `requestVideoFrameCallback` assumptions, non-standard regex edge cases).
+- **403 for pictures**: the site wants a `Referer`. `referrerpolicy` cannot give one and `tide.fetch` drops the header: use `tide.image`.
 - **`http:` image URLs**: `tide.fetch` requires HTTPS on port 443. For `<img>` tags in web content, Tide allows plain `http:` pictures, though `https:` is preferred when available for reliability and privacy.
 - **Caching signed video URLs**: Never persist `url`/`embed` stream addresses in `localStorage`. Tokens expire; fetch fresh in `source(index)`.
 - **Trusting site HTML**: Never insert scraped HTML directly into `innerHTML`. Always extract text with `.textContent` and escape every interpolated string (`esc(s)` replacing `& < > " '`).

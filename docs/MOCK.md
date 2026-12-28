@@ -15,7 +15,8 @@ node sdk/bin/tideapp.mjs dev my-app --open --map site.example=http://127.0.0.1:4
 - Permissions come first: `tide.fetch` to a site that is not in `hosts` fails, mapped or not.
 - **Your logins stay out of it.** With `--map` the simulator takes a new, empty profile and deletes it at the end. It neither reads nor changes `~/.tideapp/chrome`, nor the folder in `TIDEAPP_PROFILE`, and `tideapp login` has no effect on it.
 - The server gets path, query, body and the allowed headers of the request, and the name of the site in `x-forwarded-host`. `Set-Cookie` works as on the real site: with the `login` capability the cookies come back, without it they do not.
-- `run` sends everything there: `tide.fetch`, pictures, videos and pages of players. In `dev`, the mini app runs in your own browser, which the simulator cannot redirect: **pictures (`<img>`) come from the real site there**. `tide.fetch`, videos and the windows for logins and checks are mapped.
+- `run` sends everything there: `tide.fetch`, pictures, videos and pages of players. In `dev`, the mini app runs in your own browser, which the simulator cannot redirect: **pictures (`<img>`) come from the real site there**. `tide.fetch`, `tide.image`, videos and the windows for logins and checks are mapped.
+- Pictures of `tide.image` bring their `referer` header, so the server can refuse the others as the real site does: `if (!req.headers.referer?.startsWith('https://www.site.example/')) return send(403, '');`. Send a real picture type for them: SVG is refused. In `run`, a picture that fails counts as an error of the page, as with any `<img>`: use `"allowErrors": true` when the steps cause it on purpose.
 - The summary of `run` says `with mock data`, and `mocked` in `report.json` holds the map (`null` without one). Such a run shows that your screens work, not that the site still answers this way: finish with a run without `--map`, or on the phone.
 
 ## A small server

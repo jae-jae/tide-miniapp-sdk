@@ -14,7 +14,7 @@ node sdk/bin/tideapp.mjs new ./my-app --id com.example.myapp --name "My App"
 
 ## Check (`check`)
 
-Checks a folder or a `.tideapp` file against every rule of `SPEC.md`: manifest fields, size and number of files, safe paths, the icon, inline scripts and handlers, remote styles and `eval`, unknown fields, `i18n.json` and missing translations, texts that do not exist, `tide.fetch` to sites that are not declared, a missing `login` capability. Exits with an error code when there are errors.
+Checks a folder or a `.tideapp` file against every rule of `SPEC.md`: manifest fields, size and number of files, safe paths, the icon, inline scripts and handlers, remote styles and `eval`, unknown fields, `i18n.json` and missing translations, texts that do not exist, `tide.fetch` and `tide.image` to sites that are not declared, a missing `login` capability. Exits with an error code when there are errors.
 
 ```bash
 node sdk/bin/tideapp.mjs check ./my-app
@@ -76,7 +76,7 @@ Run `narrow` at least once: titles beside the menu, rows of buttons and long wor
 node sdk/bin/tideapp.mjs run ./my-app --steps ./mock-steps.json --out /tmp/out --map site.example=http://127.0.0.1:4000
 ```
 
-Repeat it for more sites. The mini app sees no difference and needs the same `hosts`. A new, empty profile is used and deleted afterwards, whatever `TIDEAPP_PROFILE` says, so the mock server never sees or changes your logins. In `dev`, pictures (`<img>`) still come from the real site, as your own browser loads them. The rules, and a complete mock server with a login, a check for humans and a 429, are in [docs/MOCK.md](../docs/MOCK.md).
+Repeat it for more sites. The mini app sees no difference and needs the same `hosts`. A new, empty profile is used and deleted afterwards, whatever `TIDEAPP_PROFILE` says, so the mock server never sees or changes your logins. In `dev`, pictures (`<img>`) still come from the real site, as your own browser loads them, except those of `tide.image`. The rules, and a complete mock server with a login, a check for humans and a 429, are in [docs/MOCK.md](../docs/MOCK.md).
 
 ## Log in or pass a check (`login`)
 
