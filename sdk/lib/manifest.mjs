@@ -17,7 +17,7 @@ const KNOWN_MANIFEST_FIELDS = new Set([
   'icon', 'entry', 'hosts', 'capabilities', 'background',
 ]);
 
-const KNOWN_CAPABILITIES = new Set(['player', 'login']);
+const KNOWN_CAPABILITIES = new Set(['player', 'login', 'page']);
 
 // Multi-label public suffixes (plus generic ccTLD 2nd-level rule below)
 const PUBLIC_SUFFIXES = new Set([
@@ -170,12 +170,12 @@ export function loadPackageFiles(targetPath) {
 
 /**
  * Strips comments and string/template literals from JS for accurate static pattern scanning.
- * Also yields the literal addresses given to `tide.fetch(...)`, `tide.image(...)` and `tide.file(...)`, and login/credentials usage.
+ * Also yields the literal addresses given to `tide.fetch(...)`, `tide.image(...)`, `tide.file(...)` and `tide.openPage(...)`, and what needs the login or page capability.
  */
 function scanJavaScript(code) {
   const issues = [];
   const literalFetchUrls = [];
-  const loginUsages = [];
+  const capabilityUsages = [];
   let line = 1;
   const len = code.length;
   let i = 0;
@@ -230,7 +230,7 @@ function scanJavaScript(code) {
     if (ch === "'" || ch === '"' || ch === '`') {
       const beforeQuote = stripped.slice(-400);
       const str = skipString(ch);
-      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image|file)\s*\(\s*$/)?.[1]
+      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image|file|openPage)\s*\(\s*$/)?.[1]
         ?? beforeQuote.match(/\btide\s*\.\s*(image|file)\s*\([^()]*\breferer\s*:\s*$/)?.[1];
       if (call) {
         const cleanUrl = str.content.split('${')[0];
@@ -246,7 +246,7 @@ function scanJavaScript(code) {
     i++;
   }
 
-  // Check eval(, new Function( / Function(, tide.login(, and credentials option
+  // Check eval(, new Function( / Function(, tide.login(, tide.openPage(, and credentials option
   const lines = stripped.split('\n');
   lines.forEach((ln, idx) => {
     const lineNum = idx + 1;
@@ -265,22 +265,29 @@ function scanJavaScript(code) {
       });
     }
     if (/\btide\s*(?:\?\.)?\.\s*login\s*\(/.test(ln)) {
-      loginUsages.push({
+      capabilityUsages.push({
         line: lineNum,
-        kind: 'tide.login',
+        capability: 'login',
         message: 'tide.login() is called without "login" declared in manifest.capabilities.',
       });
     }
     if (/\bcredentials\s*:/.test(ln)) {
-      loginUsages.push({
+      capabilityUsages.push({
         line: lineNum,
-        kind: 'credentials',
+        capability: 'login',
         message: 'credentials option is passed without "login" declared in manifest.capabilities.',
+      });
+    }
+    if (/\btide\s*(?:\?\.)?\.\s*openPage\s*\(/.test(ln)) {
+      capabilityUsages.push({
+        line: lineNum,
+        capability: 'page',
+        message: 'tide.openPage() is called without "page" declared in manifest.capabilities.',
       });
     }
   });
 
-  return { issues, literalFetchUrls, loginUsages };
+  return { issues, literalFetchUrls, capabilityUsages };
 }
 
 function scanHtml(html) {
@@ -649,7 +656,7 @@ export function checkPackage(targetPath) {
             code: 'invalid_capability',
             file: 'tideapp.json',
             field: 'capabilities',
-            message: `Unknown capability "${String(cap)}". Supported: player, login.`,
+            message: `Unknown capability "${String(cap)}". Supported: player, login, page.`,
           });
         } else {
           declaredCapabilities.add(cap);
@@ -658,12 +665,13 @@ export function checkPackage(targetPath) {
     }
   }
 
-  if (declaredCapabilities.has('login') && declaredHosts.length === 0) {
+  for (const cap of ['login', 'page']) {
+    if (!declaredCapabilities.has(cap) || declaredHosts.length > 0) continue;
     warnings.push({
-      code: 'login_without_hosts',
+      code: `${cap}_without_hosts`,
       file: 'tideapp.json',
       field: 'hosts',
-      message: 'Capability "login" is declared without any hosts in manifest.hosts.',
+      message: `Capability "${cap}" is declared without any hosts in manifest.hosts.`,
     });
   }
 
@@ -700,19 +708,17 @@ export function checkPackage(targetPath) {
         errors.push({ ...issue, file: filePath });
       }
     } else if (ext === '.js' || ext === '.mjs') {
-      const { issues, literalFetchUrls, loginUsages } = scanJavaScript(buf.toString('utf8'));
+      const { issues, literalFetchUrls, capabilityUsages } = scanJavaScript(buf.toString('utf8'));
       for (const issue of [...issues, ...(i18n || !i18nBuf ? checkTextUse(buf.toString('utf8'), i18n) : [])]) {
         errors.push({ ...issue, file: filePath });
       }
-      if (!declaredCapabilities.has('login')) {
-        for (const usage of loginUsages) {
-          warnings.push({
-            code: 'undeclared_login_capability',
-            file: filePath,
-            line: usage.line,
-            message: usage.message,
-          });
-        }
+      for (const usage of capabilityUsages.filter(({ capability }) => !declaredCapabilities.has(capability))) {
+        warnings.push({
+          code: `undeclared_${usage.capability}_capability`,
+          file: filePath,
+          line: usage.line,
+          message: usage.message,
+        });
       }
       for (const item of literalFetchUrls) {
         try {

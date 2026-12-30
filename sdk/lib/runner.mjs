@@ -27,7 +27,7 @@ function normalizeStep(raw) {
     throw new Error('Step must be an object.');
   }
   if (raw.action) return raw;
-  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login']) {
+  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login', 'page']) {
     if (key in raw) {
       const { [key]: val, ...rest } = raw;
       if (val && typeof val === 'object' && !Array.isArray(val)) {
@@ -401,6 +401,11 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
         } else if (step.action === 'login') {
           if (typeof step.value !== 'boolean') throw new Error('A login step is true or false: { "login": true }');
           srv.setNextLogin(step.value);
+        } else if (step.action === 'page') {
+          if (!['open', 'cancel', 'close'].includes(step.value)) throw new Error('A page step is "open", "cancel" or "close": { "page": "open" }');
+          const rect = await findInSession(shellSessionId, undefined, { selector: `[data-testid="page-${step.value}"]`, timeout: step.timeout ?? 10_000 });
+          await dispatchMouseTap(chrome, shellSessionId, rect.left + rect.width / 2, rect.top + rect.height / 2);
+          await sleep(120);
         } else if (step.action === 'resume') {
           const away = Number(step.away ?? (typeof step.value === 'number' ? step.value : 600_000));
           if (!Number.isFinite(away) || away < 0) {
@@ -466,6 +471,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     steps: stepResults,
     calls: state.calls,
     verificationCalls: state.verificationCalls,
+    simulatedPages: state.simulatedPages,
     playerEvents: state.playerEvents,
     media: state.media,
     errors: pageErrors,
@@ -478,6 +484,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   const screen = size === SCREEN_SIZES.default ? '' : `, ${size.width}×${size.height}`;
   console.log(`Run [${report.theme}${screen}] ${ok ? 'PASSED' : 'FAILED'}${testOriginMap ? ' with mock data' : ''}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
   if (testOriginMap) console.log(`  Mock data: ${describeOriginMap(testOriginMap)}. This run says nothing about the real site.`);
+  if (state.simulatedPages) console.log(`  ${state.simulatedPages} page(s) of tide.openPage were simulated: no site was opened. Try them on the phone.`);
   if (!ok) {
     for (const s of stepResults.filter(x => !x.ok)) {
       console.error(`  Step #${s.index + 1} (${s.action}) failed: ${s.error}`);

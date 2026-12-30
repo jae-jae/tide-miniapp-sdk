@@ -192,7 +192,11 @@ export async function startSimulatorServer({
   let totalCacheBytes = 0;
   const temporaryProfile = testOriginMap && !profileDir ? createTemporaryProfile() : null;
   const profileSession = new ProfileSession({ profileDir: temporaryProfile?.dir ?? profileDir, testOriginMap });
+  /** What `tide.openPage` waits for: `{ site, isShown, finish }`. */
+  let activePage = null;
+  let simulatedPages = 0;
   const challengeCoordinator = new ChallengeCoordinator({
+    isBlocked: () => activePage !== null,
     onWait: ({ siteKey, url, again }) => {
       const message = `${siteKey} ${again ? 'asks for one more check' : 'wants to check that a person is there'}. `
         + `The request waits until you pass it in the Chrome window ${again ? 'that is already open' : 'that opens now'}: ${url}`;
@@ -250,6 +254,28 @@ export async function startSimulatorServer({
         sseClients.delete(res);
       }
     }
+  }
+
+  /**
+   * The user's part of `tide.openPage`: `open` or `cancel` when asked, then `close`; `end` when the mini app starts again.
+   * No site is opened, so this tells nothing about the real page.
+   */
+  function actOnPage(action) {
+    const page = activePage;
+    if (!page) return;
+    if (action === 'open' && !page.isShown) {
+      page.isShown = true;
+      simulatedPages += 1;
+      broadcastSse('page-state', { state: 'shown', site: page.site });
+      return;
+    }
+    const reply = action === 'end' ? { ok: false, code: 'cancelled', message: 'The page was closed with the mini app.' }
+      : action === 'cancel' && !page.isShown ? { ok: true, value: false }
+        : action === 'close' && page.isShown ? { ok: true, value: true } : null;
+    if (!reply) return;
+    activePage = null;
+    broadcastSse('page-state', { state: 'none' });
+    page.finish(reply);
   }
 
   function registerMediaSource({ url, referer = '', userAgent = '', cookies = [] }) {
@@ -589,6 +615,14 @@ export async function startSimulatorServer({
           return;
         }
 
+        if (activePage) {
+          reply = { ok: false, code: 'limit', message: 'A page of tide.openPage is open. The user has to close it first.' };
+          addCall({ at: new Date().toISOString(), op, summary: parsedUrl.href, durationMs: 0, ok: false, code: 'limit' });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(reply));
+          return;
+        }
+
         if (headless) {
           const value = nextLogin ?? false;
           const summary = nextLogin !== null ? `${parsedUrl.href} → ${value}, as a step said`
@@ -635,6 +669,32 @@ export async function startSimulatorServer({
           loginOpen = false;
           broadcastSse('login-state', { active: false });
         }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(reply));
+        return;
+      }
+
+      if (op === 'openPage') {
+        let site = '';
+        try {
+          if (!manifest.capabilities?.includes?.('page')) throw new TideFetchError('denied', 'Capability "page" is not declared in tideapp.json.');
+          let parsed;
+          try { parsed = new URL(data?.url); } catch { throw new TideFetchError('bad_request', 'Not a full address.'); }
+          validateFetchUrlPolicy(parsed, Array.isArray(manifest.hosts) ? manifest.hosts : []);
+          site = parsed.hostname;
+          if (activePage) throw new TideFetchError('limit', 'A page is already open.');
+          if (loginOpen || challengeCoordinator.active) throw new TideFetchError('limit', 'A login or verification window is already open.');
+          reply = await new Promise(finish => {
+            activePage = { site, isShown: false, finish };
+            broadcastSse('page-state', { state: 'ask', site });
+          });
+        } catch (err) {
+          reply = { ok: false, code: err instanceof TideFetchError ? err.code : 'internal', message: err.message };
+        }
+        // Like the phone, this names the site and no address.
+        const summary = !reply.ok ? site : reply.value ? `${site} → true (simulated: the site was not opened)` : `${site} → false`;
+        addCall({ at: new Date().toISOString(), op, summary, durationMs: Date.now() - startedAt, ok: reply.ok, ...(reply.ok ? {} : { code: reply.code, message: reply.message }) });
+        if (!reply.ok) addLog('warn', `tide.openPage rejected [${reply.code}]: ${reply.message}`, 'call');
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(reply));
         return;
@@ -794,6 +854,13 @@ export async function startSimulatorServer({
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false }));
       }
+      return;
+    }
+
+    if (req.method === 'POST' && reqUrl.pathname === '/api/page') {
+      actOnPage(await readJsonBody(req).then(body => body?.action, () => null));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
 
@@ -995,7 +1062,7 @@ export async function startSimulatorServer({
     apiToken,
     registerMediaSource,
     setNextLogin: value => { nextLogin = value; },
-    getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
+    getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, simulatedPages, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
     async close() {
       clearTimeout(reloadTimer);
       try { watcher?.close(); } catch {}
@@ -1005,6 +1072,7 @@ export async function startSimulatorServer({
       sseClients.clear();
       await embedResolver.dispose();
       if (activeLogin) activeLogin.cancel();
+      actOnPage('end');
       await challengeCoordinator.close();
       await profileSession.close().catch(() => {});
       temporaryProfile?.remove();

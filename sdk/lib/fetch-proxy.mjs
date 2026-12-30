@@ -93,9 +93,13 @@ function siteKeyForUrl(hostname, allowedHosts) {
  * a site that refuses the simulator although the check was passed gets its requests from there (`needed`).
  */
 export class ChallengeCoordinator {
-  /** `onWait` hears of every check that waits for the user: `{ siteKey, url, again }`, `again` when its window is already open. */
-  constructor({ onWait = () => {} } = {}) {
+  /**
+   * `onWait` hears of every check that waits for the user: `{ siteKey, url, again }`, `again` when its window is already open.
+   * While `isBlocked` says so, no check is shown.
+   */
+  constructor({ onWait = () => {}, isBlocked = () => false } = {}) {
     this._onWait = onWait;
+    this._isBlocked = isBlocked;
     this._sites = new Map();
     this._ended = false;
   }
@@ -136,6 +140,9 @@ export class ChallengeCoordinator {
     if (this._ended) throw new TideFetchError('verification', 'The simulator was closed.');
     if (st.inflight) return st.inflight;
     if (st.page && st.page.passes > after) return st.page;
+    if (this._isBlocked()) {
+      throw new TideFetchError('verification', `${siteKey} wants a check, which is not shown while a page of tide.openPage is open. Try again when it is closed.`);
+    }
     if (Date.now() < st.blockedUntil) {
       throw new TideFetchError('verification', `The verification window of ${siteKey} was closed a moment ago. Try again.`);
     }

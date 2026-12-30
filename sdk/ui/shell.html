@@ -78,6 +78,23 @@
                 <button id="menu-reload" type="button">Reload</button>
                 <div id="menu-meta" class="menu-meta"></div>
               </div>
+              <div id="page-ask" class="page-ask hidden" role="alertdialog" aria-labelledby="page-ask-title">
+                <div class="page-ask-box">
+                  <strong id="page-ask-title"></strong>
+                  <p id="page-ask-text"></p>
+                  <div class="page-ask-actions">
+                    <button type="button" data-page="cancel" data-testid="page-cancel">Cancel</button>
+                    <button type="button" data-page="open" data-testid="page-open">Open</button>
+                  </div>
+                </div>
+              </div>
+              <div id="page-view" class="page-view hidden">
+                <div class="page-bar">
+                  <span id="page-site"></span>
+                  <button type="button" data-page="close" data-testid="page-close" aria-label="Close">✕</button>
+                </div>
+                <p>Simulated page. The site is not opened here: on the phone, Tide shows its real page.</p>
+              </div>
             </div>
           </div>
 

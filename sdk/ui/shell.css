@@ -404,6 +404,52 @@ body {
   flex: none;
 }
 
+/* tide.openPage, simulated */
+.page-ask {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+.page-ask-box {
+  width: min(300px, 86%);
+  padding: 18px;
+  border-radius: 26px;
+  background: var(--panel-bg);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.page-ask-box p { margin: 8px 0 16px; font-size: 13px; color: var(--dim); }
+.page-ask-actions { display: flex; gap: 8px; }
+.page-ask-actions button {
+  flex: 1;
+  min-height: 44px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--code-bg);
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+.page-view {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: var(--panel-bg);
+  color: var(--text);
+}
+.page-bar {
+  display: flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.page-bar span { flex: 1; text-align: center; font-weight: 600; overflow-wrap: anywhere; }
+.page-bar button { width: 44px; height: 44px; border: 0; background: none; color: inherit; font-size: 16px; cursor: pointer; }
+.page-view p { margin: 40% 32px 0; text-align: center; font-size: 14px; color: var(--dim); }
+
 /* Inspector Pane */
 .inspector-pane {
   flex: 1;

@@ -11,7 +11,7 @@ All commands below assume the working directory is the mini app bundle folder co
    ```bash
    node sdk/bin/tideapp.mjs new my-app --id community.example.app --name "My App"
    ```
-3. **Write `tideapp.json`**: Set `format: 1`, `id` (3–100 chars `a-z 0-9 . -` with at least one `.`), `name` (1–30 chars), `version` (`x.y.z`), `entry` (default `index.html`), `hosts` (domain names only—no scheme, path, port, `*`, or IP; max 20; `example.com` covers subdomains), `capabilities` (`"player"` if using `tide.player`, `"login"` if using `tide.login` or site login cookies), `icon` (square PNG 180–1024 px), and `background` (`light` and `dark` hex). Keep unpacked package under 32 MB / 500 files (8 MB max per file).
+3. **Write `tideapp.json`**: Set `format: 1`, `id` (3–100 chars `a-z 0-9 . -` with at least one `.`), `name` (1–30 chars), `version` (`x.y.z`), `entry` (default `index.html`), `hosts` (domain names only—no scheme, path, port, `*`, or IP; max 20; `example.com` covers subdomains), `capabilities` (`"player"` if using `tide.player`, `"login"` if using `tide.login` or site login cookies, `"page"` if using `tide.openPage`), `icon` (square PNG 180–1024 px), and `background` (`light` and `dark` hex). Keep unpacked package under 32 MB / 500 files (8 MB max per file).
 4. **Put every text in `i18n.json`**: UI copy, error messages, and the app's name and description, which `tideapp.json` refers to as `"$name"` and `"$about"`. Read them with `tide.t('key')`. Make the user's language the `default` (for example `zh-Hans` for Chinese users) and add the languages the user asks for; one language is fine. What the site itself sends stays as it is.
 5. **Build in layers**: Put all site URLs, mirrors, and DOM/JSON parsing into `site.js`. Keep UI, navigation stack, storage, and player orchestration in `app.js`, styles in `app.css`, markup in `index.html`.
 6. **Run & visually inspect**:
@@ -58,6 +58,7 @@ Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in head
 - `player`: `{ "player": "next" }` (`play`, `next`, `close`, `mute`)
 - `resume`: `{ "resume": { "away": 600000 } }` (fires `tide.app.onresume` with `away` in milliseconds)
 - `login`: `{ "login": true }` (what the next `tide.login` answers; it is `false` without this step)
+- `page`: `{ "page": "open" }`, `{ "page": "cancel" }`, `{ "page": "close" }` (what the user does with the question of `tide.openPage` and with the page). Start with a real `tap` step. The site is never opened: a plain screen stands for it, and `simulatedPages` in `report.json` counts them. Say so when you report a test.
 
 `report.json` in the output folder lists the steps with their durations, `tide` calls, player events, the player's requests for video (`media`: status and time) and errors. Look there first when a video does not start.
 
@@ -67,7 +68,7 @@ Every method except `tide.t` and `tide.image` returns a `Promise` and rejects wi
 
 ```js
 // Runtime info (do not branch logic on platform except for diagnostics)
-tide.version;  // 5
+tide.version;  // 6
 tide.platform; // 'ios' | 'simulator'
 
 // Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
@@ -154,6 +155,24 @@ document.documentElement.lang = tide.locale;
 - Compare and store ids, never translated words: a category is `'design'`, its label `tide.t('category.design')`.
 - Do not use `navigator.language`: it may differ from the language Tide is shown in.
 - Look at every language: `tideapp run … --lang zh-Hans` and `--lang en`; `tideapp dev` has a language menu.
+
+### `tide.openPage` (requires `"capabilities": ["page"]`)
+Use it when the user should see a page as the site made it, such as a chapter, an article or a form, and come back to the same place of the mini app. Tide shows it over the mini app with the name of the site, back, reload and close; no tab is opened.
+```js
+row.addEventListener('click', async () => {
+  try {
+    const seen = await tide.openPage(row.dataset.url);   // true: shown and closed; false: the user said no
+    if (seen) markRead(row.dataset.id);
+  } catch (err) {
+    if (err.code !== 'limit') toast(err.message);        // 'limit': one is open already, for example after two quick taps
+  }
+});
+```
+- Call it first in the handler of a tap. Without a tap just before (in a timer, at the start, after a slow `fetch`) it rejects with `denied`. Tide asks the user each time; `false` is a normal answer, not an error.
+- The address must be https and in `hosts`, and so must every link and redirect in the page. New windows (`target="_blank"`), other sites, other apps and downloads are refused.
+- The page has no login and starts empty each time, even with `login`. You get nothing back from it: no address, title or content. For a page with the user's login use `tide.openURL`.
+- **Older Tide**: one without `tide.openPage` refuses to install a package that declares `page`. To reach those users too, leave the capability out and use `tide.openURL`.
+- `tideapp run` and `dev` show a plain screen instead of the site. How the real page looks and behaves can only be seen on the phone.
 
 ### `tide.login` (requires `"capabilities": ["login"]`)
 - **Never ask for passwords or credentials inside the mini app.** Always call `tide.login(url, { until? })` from a button when a site response shows the user is not logged in.

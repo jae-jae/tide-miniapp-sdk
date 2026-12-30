@@ -226,7 +226,7 @@
 
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 5,
+    version: 6,
     platform: host.platform,
     locale: host.locale,
     t,
@@ -235,6 +235,12 @@
     image,
     file,
     openURL: async url => call('openURL', { url: address(url) }),
+    openPage: async url => {
+      const page = { url: address(url) };
+      // The host looks for a tap by itself. This only says so sooner, and the same everywhere.
+      if (!window.navigator.userActivation?.isActive) throw new TideError('denied', 'tide.openPage works only right after the user has tapped something.');
+      return call('openPage', page);
+    },
     login: async (url, options) => call('login', { url: address(url), ...(options?.until ? { until: address(options.until) } : {}) }),
     cache,
     app,

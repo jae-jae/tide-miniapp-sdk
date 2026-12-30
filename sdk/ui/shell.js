@@ -525,6 +525,9 @@
   $('login-cancel-btn').addEventListener('click', () => {
     apiPost('/api/login/resolve', { action: 'cancel' }).catch(() => {});
   });
+  for (const button of document.querySelectorAll('[data-page]')) {
+    button.addEventListener('click', () => apiPost('/api/page', { action: button.dataset.page }).catch(() => {}));
+  }
   $('language').addEventListener('change', () => apiPost('/api/language', { locale: $('language').value }));
 
   $('btn-theme').addEventListener('click', async () => {
@@ -564,6 +567,8 @@
 
     const port = event.ports[0];
     if (!port) return;
+    // A new page of the mini app: the one that asked for a page is gone.
+    apiPost('/api/page', { action: 'end' }).catch(() => {});
     activePort = port;
     pageColor = null;
 
@@ -658,6 +663,15 @@
       loginBanner.classList.add('hidden');
       loginBannerUrl.textContent = '';
     }
+  });
+
+  evtSource.addEventListener('page-state', e => {
+    const { state, site = '' } = JSON.parse(e.data);
+    $('page-ask').classList.toggle('hidden', state !== 'ask');
+    $('page-view').classList.toggle('hidden', state !== 'shown');
+    $('page-ask-title').textContent = `Open ${site}?`;
+    $('page-ask-text').textContent = `“${manifest.name || ''}” wants to show a page of this site.`;
+    $('page-site').textContent = site;
   });
 
   // Init
