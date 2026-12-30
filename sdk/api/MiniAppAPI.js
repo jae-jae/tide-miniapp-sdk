@@ -79,7 +79,7 @@
   };
   const embed = async (url, options) => {
     const page = address(url), content = selector(options?.content, 'content');
-    const hide = options.hide == null ? undefined : selector(options.hide, 'hide');
+    const [hide, fill, whole] = ['hide', 'fill', 'whole'].map(name => options[name] == null ? undefined : selector(options[name], name));
     const background = options.background == null ? undefined : String(options.background);
     if (background !== undefined && !CSS.supports('color', background)) bad(`embed: background is not a colour: ${background}`);
     const into = typeof options.into === 'string' ? document.querySelector(options.into) : options.into;
@@ -145,7 +145,7 @@
     } });
     view = self;
     sent = measure().join();
-    try { await call('embed.open', { id, url: page, content, hide, background, frame: measure() }); } catch (error) { stop(); throw error; }
+    try { await call('embed.open', { id, url: page, content, hide, background, fill, whole, frame: measure() }); } catch (error) { stop(); throw error; }
     if (!isOpen) return self;
     sizes.observe(into);
     sizes.observe(document.documentElement);
@@ -324,7 +324,7 @@
 
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 7,
+    version: 8,
     platform: host.platform,
     locale: host.locale,
     t,

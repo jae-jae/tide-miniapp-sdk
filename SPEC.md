@@ -124,8 +124,8 @@ Every function except `tide.t` and `tide.image` returns a Promise. A failure rej
 `bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, the capability is not declared, or the user has not just tapped), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ### `tide.version`, `tide.platform`
-`7`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
-An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.embed === 'function'` (since `7`), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
+`8`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.embed === 'function'` (since `7`; `fill` and `whole` since `8`, an older one leaves them out), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
 
 ### `tide.t(key, values?)` → string, `tide.locale`
 The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
@@ -239,6 +239,8 @@ const view = await tide.embed('https://www.site.example/read/12', {
   content: '#viewer, .viewer',     // CSS selector: what to keep of the page
   hide: '.viewer .ad',             // optional: what to leave out of it
   background: '#111',              // optional: the colour around and behind the content
+  fill: '#viewer .pages',          // optional: the part of the content that takes the height the rest of it leaves
+  whole: '#login, .buy',           // optional: when one of these is to be seen, the whole page is shown at once
 });
 view.onchange = ({ state, url }) => { spinner.hidden = state !== 'loading'; };
 view.ontap = ({ x, y }) => { if (x > .3 && x < .7) toggleBars(); };
@@ -252,13 +254,19 @@ view.close();
   - `loading`: nothing is drawn, so what the element holds shows through. Put a spinner there.
   - `ready`: the content is there and drawn.
   - `page`: the page is there without `content`, for example a login, a check for humans, or a site that looks different now. Tide shows the whole page with a bar naming the site. When the content comes, it goes back to `ready`.
+    Tide gives the content a few seconds to appear first. With `whole` it need not wait.
   - `failed`: the page did not load. Tide shows why, and a button to try again.
-- `view.url` follows the page. When the user taps the site's own "next", update your title from it.
+- `view.url` follows the page, and is the new address from the start of `view.load()`. When the user taps the site's own "next", update your title from it.
+- `fill`, for a site that gives its viewer a height of its own, such as 500 pixels on a phone: name one element, and it gets the height of yours, less what the other parts of `content` need, for example a row of buttons
+  below it. It follows every change of size, and the page hears of it with a `resize` event. A tall text that scrolls needs no `fill`.
+- `whole`, for what the content is of no use without, such as a login or an offer to buy that the site draws outside `content`, or a class that only locked pages have. The page is shown whole as long as the site shows such an element,
+  also when the content is there. One that is in the page but hidden (`display`, `visibility`, `opacity: 0`, no size) does not count.
 - `ontap`: a tap that is for nothing in the page (no link, button, field or video), with `x` and `y` from 0 to 1 in the element. The page gets the tap too: many viewers turn the page at the edges, so use the middle.
+  Some turn it wherever they are tapped: then leave `ontap` alone, or bars come and go with every page.
 - **It lies over the element.** Its place, its size and whether it is visible follow the element, also while it moves. **Nothing of the mini app can lie over it**: give the element less room when bars appear, and hide it
   (`hidden`, `visibility`, `opacity: 0`) or `close()` it for a sheet or dialog. It is not cut by a parent with `overflow`, and does not take on rounded corners. Smaller than 200 × 200 points it is not shown.
 - The content scrolls inside the element. Let the element fill the screen or the space between the bars, not sit in a scrolling page.
-- `content` and `hide` are looked for in the page itself, not in its frames or shadow roots, and cannot use `:has()`. If several elements fit, all are shown. The content keeps the site's own layout and style.
+- `content`, `hide`, `fill` and `whole` are looked for in the page itself, not in its frames or shadow roots, and cannot use `:has()`. If several elements fit, all are shown. The content keeps the site's own layout and style.
 - A tap on a link to another site opens it as `tide.openPage` does. Other apps, downloads, and new windows and redirects to other sites are refused. The user can open the whole page from the menu of the mini app, which names the site.
 - One at a time: a new one closes the old. It ends with `view.close()`, when its element has been out of the document for 3 seconds, and with the page of the mini app. While the mini app is in the background, or a page lies over it, its videos pause.
 - In the simulator the site is not opened: a striped area stands for the content and shows its place, `content` and size. Only the phone tells whether `content` is right.

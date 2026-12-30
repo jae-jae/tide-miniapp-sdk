@@ -69,7 +69,7 @@ Every method except `tide.t` and `tide.image` returns a `Promise` and rejects wi
 
 ```js
 // Runtime info (do not branch logic on platform except for diagnostics)
-tide.version;  // 7
+tide.version;  // 8
 tide.platform; // 'ios' | 'simulator'
 
 // Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
@@ -204,6 +204,11 @@ async function read(chapter) {
 function leave() { view?.close(); view = null; reader.hidden = true; }
 ```
 - **Finding `content`**: open the page with the width of a phone and the user agent of an iPhone, and take the smallest element that holds everything the reader needs, also its own page buttons. Prefer an `id` or a class that names its purpose over generated classes. Look at two or three chapters, and at one that is locked. Take what overlaps it away with `hide`.
+- **Too low on the phone?** Some sites give the viewer a height of their own (`height: 500px`) until the user taps their "enlarge". Name that part in `fill`, and it takes all the height the rest of `content` leaves; the site's own
+  buttons for enlarging then do nothing, so take them away with `hide`.
+- **Locked pages**: look where the site puts its login and its offer to buy. A dialog is often outside `content`, so it would not be seen, and the content behind it is no use. Name the dialog, or a class that only locked pages have, in
+  `whole`: Tide shows the whole page as soon as the site shows it.
+- **`ontap`**: try first whether the site turns the page in the middle too. If it does, do not switch bars with a tap.
 - **Nothing of yours can lie over it.** Bars take room from the element (a flex column does it by itself); for a sheet or dialog set `visibility: hidden` on the element meanwhile. Do not put the element in a scrolling page.
 - Give it the background of the site's viewer, and the element and bars the same: then the seam cannot be seen.
 - Do not build your own login or error screen for it: in the states `page` and `failed` Tide shows the site's page or the reason itself.
