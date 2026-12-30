@@ -69,6 +69,12 @@
                 sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
                 allow="screen-wake-lock; web-share"
               ></iframe>
+              <div id="embed-clip" class="embed-clip">
+                <div id="embed-view" class="embed-view hidden" data-testid="embed-view">
+                  <p><strong id="embed-site"></strong><br><code id="embed-content"></code><br>
+                    Simulated content. On the phone, Tide shows this part of the site’s real page here, and nothing else of it.</p>
+                </div>
+              </div>
               <div id="tide-capsule" class="tide-capsule" aria-label="Mini app capsule">
                 <button id="capsule-menu-btn" class="capsule-btn" type="button" title="Menu" aria-label="Menu">⋯</button>
                 <span class="capsule-sep"></span>
@@ -77,16 +83,6 @@
               <div id="capsule-menu" class="capsule-menu hidden">
                 <button id="menu-reload" type="button">Reload</button>
                 <div id="menu-meta" class="menu-meta"></div>
-              </div>
-              <div id="page-ask" class="page-ask hidden" role="alertdialog" aria-labelledby="page-ask-title">
-                <div class="page-ask-box">
-                  <strong id="page-ask-title"></strong>
-                  <p id="page-ask-text"></p>
-                  <div class="page-ask-actions">
-                    <button type="button" data-page="cancel" data-testid="page-cancel">Cancel</button>
-                    <button type="button" data-page="open" data-testid="page-open">Open</button>
-                  </div>
-                </div>
               </div>
               <div id="page-view" class="page-view hidden">
                 <div class="page-bar">

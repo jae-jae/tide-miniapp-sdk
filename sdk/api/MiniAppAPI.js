@@ -69,12 +69,102 @@
       return { ok: false, code: error?.code || 'internal', message: String(error?.message || error) };
     }
   };
+  // ----- embed: the content of a site's page, which the host lays over an element of the mini app -----
+  let embeds = 0, view = null;
+  const selector = (value, name) => {
+    if (typeof value !== 'string' || !value.trim() || value.length > 2000) bad(`embed: ${name} must be a CSS selector.`);
+    // The host asks which elements contain it, and a selector with :has() cannot stand there.
+    try { document.createDocumentFragment().querySelector(value); document.createDocumentFragment().querySelector(`:has(${value})`); } catch { bad(`embed: ${name} is not a selector that can be used here: ${value}`); }
+    return value;
+  };
+  const embed = async (url, options) => {
+    const page = address(url), content = selector(options?.content, 'content');
+    const hide = options.hide == null ? undefined : selector(options.hide, 'hide');
+    const background = options.background == null ? undefined : String(options.background);
+    if (background !== undefined && !CSS.supports('color', background)) bad(`embed: background is not a colour: ${background}`);
+    const into = typeof options.into === 'string' ? document.querySelector(options.into) : options.into;
+    if (!(into instanceof Element) || !into.isConnected) bad('embed: into must be an element of the page, or a selector for one.');
+    view?.close();
+    const id = ++embeds;
+    let sent = '', until = 0, frame = 0, gone = 0, isOpen = true;
+    const measure = () => {
+      const shown = into.isConnected && into.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && document.fullscreenElement === null;
+      const box = shown ? into.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+      return [box.x, box.y, box.width, box.height].map(side => Math.round(side * 100) / 100);
+    };
+    // Follows the element while something moves, and rests otherwise.
+    const follow = () => {
+      frame = 0;
+      if (!isOpen) return;
+      const now = performance.now(), sides = measure(), next = sides.join();
+      if (next !== sent) {
+        sent = next;
+        until = now + 500;
+        host.call('embed.frame', { id, frame: sides }).catch(() => {});
+      }
+      if (now < until) frame = requestAnimationFrame(follow);
+      if (into.isConnected) gone = 0;
+      else gone ||= setTimeout(() => { if (!into.isConnected) self.close(); gone = 0; }, 3000);
+    };
+    const wake = () => {
+      until = performance.now() + 500;
+      if (!frame && isOpen) frame = requestAnimationFrame(follow);
+    };
+    const events = ['scroll', 'resize', 'transitionrun', 'transitionend', 'animationstart', 'animationend', 'fullscreenchange'];
+    const sizes = new ResizeObserver(wake), changes = new MutationObserver(wake);
+    const stop = () => {
+      isOpen = false;
+      if (view === self) view = null;
+      cancelAnimationFrame(frame);
+      clearTimeout(gone);
+      sizes.disconnect();
+      changes.disconnect();
+      for (const event of events) removeEventListener(event, wake, true);
+    };
+    const now = { state: 'loading', url: page };
+    const self = Object.seal({
+      onchange: null,
+      ontap: null,
+      get state() { return now.state; },
+      get url() { return now.url; },
+      async load(next) {
+        const url = address(next), before = { ...now };
+        Object.assign(now, { state: 'loading', url });
+        try { await call('embed.load', { id, url }); } catch (error) { Object.assign(now, before); throw error; }
+      },
+      close() {
+        if (!isOpen) return;
+        stop();
+        host.call('embed.close', { id }).catch(() => {});
+      },
+    });
+    views.set(self, { id, take({ type, ...rest }) {
+      if (type === 'tap') return self.ontap?.(rest);
+      Object.assign(now, rest);
+      self.onchange?.({ ...now });
+    } });
+    view = self;
+    sent = measure().join();
+    try { await call('embed.open', { id, url: page, content, hide, background, frame: measure() }); } catch (error) { stop(); throw error; }
+    if (!isOpen) return self;
+    sizes.observe(into);
+    sizes.observe(document.documentElement);
+    changes.observe(document, { subtree: true, childList: true, attributes: true });
+    for (const event of events) addEventListener(event, wake, { capture: true, passive: true });
+    wake();
+    return self;
+  };
+  const views = new WeakMap();
   // ----- app -----
   const app = { onresume: null };
   const receive = (event, payload) => {
     try {
       if (event === 'player') player.onchange?.(payload);
       else if (event === 'resume') app.onresume?.(payload);
+      else if (event === 'embed' && view) {
+        const { id, ...rest } = payload, shown = views.get(view);
+        if (shown.id === id) shown.take(rest);
+      }
     } catch (error) { console.error(error); }
   };
 
@@ -224,9 +314,17 @@
     Object.defineProperty(navigator, 'wakeLock', { value: Object.freeze({ request }), configurable: true });
   }
 
+  // The host looks for a tap by itself. This only says so sooner, and the same everywhere.
+  const tapped = (name, url) => {
+    const page = { url: address(url) };
+    if (!/^https?:/.test(page.url)) bad(`${name}: only http and https addresses can be opened.`);
+    if (!window.navigator.userActivation?.isActive) throw new TideError('denied', `tide.${name} works only right after the user has tapped something.`);
+    return page;
+  };
+
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 6,
+    version: 7,
     platform: host.platform,
     locale: host.locale,
     t,
@@ -234,13 +332,9 @@
       body: options?.body, timeout: options?.timeout, responseType: options?.responseType, credentials: options?.credentials }),
     image,
     file,
-    openURL: async url => call('openURL', { url: address(url) }),
-    openPage: async url => {
-      const page = { url: address(url) };
-      // The host looks for a tap by itself. This only says so sooner, and the same everywhere.
-      if (!window.navigator.userActivation?.isActive) throw new TideError('denied', 'tide.openPage works only right after the user has tapped something.');
-      return call('openPage', page);
-    },
+    openURL: async url => call('openURL', tapped('openURL', url)),
+    openPage: async url => call('openPage', tapped('openPage', url)),
+    embed,
     login: async (url, options) => call('login', { url: address(url), ...(options?.until ? { until: address(options.until) } : {}) }),
     cache,
     app,

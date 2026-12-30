@@ -559,6 +559,55 @@
     iframe.src = `${config.appOrigin}/?t=${Date.now()}`;
   }
 
+  // ----- tide.embed: a plain area where the phone shows the content of the site's page -----
+  let embed = null;
+
+  function tellEmbed(payload) {
+    if (embed) activePort?.postMessage({ type: 'receive', event: 'embed', payload: { id: embed.id, ...payload } });
+  }
+
+  function placeEmbed([x, y, width, height]) {
+    embed.isPlaced = width >= 200 && height >= 200; // any smaller is not shown on the phone either
+    Object.assign($('embed-view').style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` });
+    drawEmbed();
+  }
+
+  function drawEmbed() {
+    $('embed-view').classList.toggle('hidden', !embed?.isPlaced || embed.state === 'loading');
+  }
+
+  function setEmbed(state, url = embed.url) {
+    Object.assign(embed, { state, url });
+    $('embed-site').textContent = `${new URL(url).hostname}${state === 'ready' ? '' : ` (${state})`}`;
+    drawEmbed();
+    tellEmbed({ type: 'change', state, url });
+  }
+
+  function showEmbed(url) {
+    clearTimeout(embed.timer);
+    setEmbed('loading', url);
+    embed.timer = setTimeout(() => setEmbed('ready'), 300);
+  }
+
+  function closeEmbed() {
+    clearTimeout(embed?.timer);
+    embed = null;
+    drawEmbed();
+  }
+
+  $('embed-view').addEventListener('click', e => {
+    const box = $('embed-view').getBoundingClientRect();
+    if (embed.state === 'ready') tellEmbed({ type: 'tap', x: (e.clientX - box.x) / box.width, y: (e.clientY - box.y) / box.height });
+  });
+
+  /** For steps: what the page would do by itself. */
+  window.__tideSimEmbed = ({ url, state }) => {
+    if (!embed) return 'No page of tide.embed is open.';
+    clearTimeout(embed.timer);
+    setEmbed(state ?? 'ready', url);
+    return null;
+  };
+
   // ----- MessageChannel bridge with app iframe -----
   window.addEventListener('message', event => {
     if (event.origin !== config.appOrigin) return;
@@ -569,6 +618,7 @@
     if (!port) return;
     // A new page of the mini app: the one that asked for a page is gone.
     apiPost('/api/page', { action: 'end' }).catch(() => {});
+    closeEmbed();
     activePort = port;
     pageColor = null;
 
@@ -594,6 +644,11 @@
       if (msg.type === 'call') {
         const { id, op, data } = msg;
         let reply;
+        if (op === 'embed.frame') {
+          if (embed?.id === data.id) placeEmbed(data.frame);
+          port.postMessage({ type: 'reply', id, reply: { ok: true } });
+          return;
+        }
         try {
           reply = await apiPost('/api/call', { op, data });
         } catch (err) {
@@ -629,6 +684,16 @@
             port.postMessage({ type: 'reply', id, reply });
             return;
           }
+          if (op === 'embed.open') {
+            closeEmbed();
+            embed = { id: data.id, url: data.url, state: 'loading' };
+            $('embed-content').textContent = data.content;
+            $('embed-view').style.backgroundColor = data.background || '';
+            placeEmbed(data.frame);
+            showEmbed(data.url);
+          }
+          if (op === 'embed.load' && embed?.id === data.id) showEmbed(data.url);
+          if (op === 'embed.close' && embed?.id === data.id) closeEmbed();
           if (op === 'openURL') {
             showToast(`openURL: ${data?.url || ''}`);
           }
@@ -667,10 +732,7 @@
 
   evtSource.addEventListener('page-state', e => {
     const { state, site = '' } = JSON.parse(e.data);
-    $('page-ask').classList.toggle('hidden', state !== 'ask');
     $('page-view').classList.toggle('hidden', state !== 'shown');
-    $('page-ask-title').textContent = `Open ${site}?`;
-    $('page-ask-text').textContent = `“${manifest.name || ''}” wants to show a page of this site.`;
     $('page-site').textContent = site;
   });
 

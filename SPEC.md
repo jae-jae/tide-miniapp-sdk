@@ -32,8 +32,8 @@ A path that is absolute, contains `..` or `\`, or appears twice makes the packag
 | `author` | optional | up to 60 characters |
 | `icon` | optional | path of a square PNG in the package, 180–1024 px. Without one Tide draws the first letter. |
 | `entry` | optional | path of the first page; default `index.html` |
-| `hosts` | optional | sites `tide.fetch`, `tide.image`, `tide.file` and `tide.openPage` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
-| `capabilities` | optional | any of `"player"` (use `tide.player`), `"login"` (requests to `hosts` carry the user's login, and `tide.login` works) and `"page"` (use `tide.openPage`; since `tide.version` `6`: an older Tide refuses to install the package) |
+| `hosts` | optional | sites `tide.fetch`, `tide.image`, `tide.file` and `tide.embed` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
+| `capabilities` | optional | any of `"player"` (use `tide.player`), `"login"` (requests to `hosts` carry the user's login, and `tide.login` works) and `"page"` (use `tide.embed`: pages of `hosts` appear inside the mini app with the user's login. A Tide before `tide.version` `6` refuses to install the package) |
 | `background` | optional | `{ "light": "#rrggbb", "dark": "#rrggbb" }`, drawn behind the status bar and while loading. A page that changes its colour while it runs sets `<meta name="theme-color">`, and the status bar follows |
 
 Unknown fields are ignored by Tide and reported as a warning by `tideapp check`. The user sees `hosts` and `capabilities` before installing, and again when an update asks for more.
@@ -124,8 +124,8 @@ Every function except `tide.t` and `tide.image` returns a Promise. A failure rej
 `bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, the capability is not declared, or the user has not just tapped), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ### `tide.version`, `tide.platform`
-`6`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
-An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
+`7`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.embed === 'function'` (since `7`), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
 
 ### `tide.t(key, values?)` → string, `tide.locale`
 The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
@@ -207,30 +207,61 @@ const zip = await new Blob(parts).arrayBuffer();
 - There is no unpacking: read the ZIP yourself.
 
 ### `tide.openURL(url)`
-Opens an http(s) page in a normal browser tab and leaves the mini app.
+Opens an http(s) page in a normal browser tab. The mini app goes to the background and stays in memory for a while. Works only right after a tap (`denied` otherwise), and not while a page of `tide.openPage` is open (`limit`).
 
-### `tide.openPage(url)` → `boolean` (needs the `page` capability)
-Shows a page of a declared site as the site made it, over the whole mini app, for example the chapter the user tapped. Tide draws a bar with the name of the site, back, reload and close.
-No tab is opened, and the mini app stays as it is below: after closing, the list is where the user left it.
+### `tide.openPage(url)` → `true`
+Opens any http(s) page over the mini app, without leaving it. It is the browser: the user's logins, cookies, ad rules, scripts and settings are there, links lead anywhere, and new windows, downloads, videos and
+the camera work as in a tab. Tide draws a bar with back, the name of the site, a menu (reload, move to the tabs) and close. The mini app stays as it is below: after closing, the list is where the user left it.
 ```js
-chapter.addEventListener('click', async () => {
+article.addEventListener('click', async () => {
   try {
-    if (await tide.openPage('https://www.site.example/read/12')) markRead(12);   // shown, and closed by the user
+    await tide.openPage('https://www.site.example/read/12');   // the answer comes when the user has closed it
+    markRead(12);
   } catch (error) {
     if (error.code !== 'limit') toast(error.message);
   }
 });
 ```
-- Call it in the handler of a tap, before anything slow. Tide itself checks that the user has just tapped, one tap for each call, and then asks the user every time, with the name of the site.
-- `true` when the user has closed the page, `false` when the user did not want to open it. The answer comes after closing. Whether the page loaded is not told, nor where the user went or the title of the page.
-- Rejects with `bad_request` (not a full address), `denied` (no `page` capability, a site that is not in `hosts`, not https on port 443, or no tap), `limit` (a page is already open or being asked
-  about, or a login or a check is open) or `cancelled` (the mini app was closed, reloaded or lost its page meanwhile). A page that does not load is no error: the user sees why, and can try again or close it.
-- The page knows nothing of the user: each one starts without cookies, logins or storage, also with the `login` capability, and what it stored is erased when it closes. The mini app cannot reach into it, style it or read it.
-- It stays on the sites in `hosts`, with HTTPS on port 443, through every link and redirect of the page itself; frames in it may come from other sites. Refused, with a short notice: other sites, other apps,
-  new windows (`target="_blank"` too) and downloads. A refused site gets no request; WebKit may open a connection to it
-  ahead of time when the finger touches a link. Camera, microphone and motion sensors are refused, and `alert`, `confirm` and `prompt` are not shown.
+- Needs no capability, and the site need not be in `hosts`. The mini app learns that the page was closed and nothing else: not whether it loaded, nor its address, title or content.
+- Call it in the handler of a tap, before anything slow. Tide itself checks that the user has just tapped, one tap for each call. The user is not asked.
+- `true` when the user has closed the page or moved it to the tabs. Rejects with `bad_request` (not a full http or https address, or one with a name and password), `denied` (no tap), `limit` (a page is already
+  open, or a login or a check is) or `cancelled` (the mini app was closed, reloaded or lost its page meanwhile). A page that does not load is no error: the user sees why.
 - While it is open, `tide.login` rejects with `limit`, and a request that meets a check for humans with `verification`, without showing the check: ask again after the page is closed.
-- For a page that needs the user's login, a new window or another site, use `tide.openURL`. In the simulator no page is opened: a plain screen stands for it.
+- In private browsing the page is private too. In the simulator no page is opened: a plain screen stands for it.
+- `tide.version` `6` had a narrower one, which needed the `page` capability and a site in `hosts`, asked the user and had no login. It rejects with `denied` where this one works: use `tide.openURL` then.
+
+### `tide.embed(url, options)` → view (needs the `page` capability)
+Shows **the content of a site's page inside the mini app**, in the place of one of its elements, and nothing else of the page: no header, menu, sidebar or advertisement around it. For what a mini app cannot
+rebuild from data, such as comic pages that the site's own script puts together. The list, the bars and the buttons stay yours.
+```js
+const view = await tide.embed('https://www.site.example/read/12', {
+  into: '#stage',                  // an element of the mini app, or a selector for one: the content takes its place and size
+  content: '#viewer, .viewer',     // CSS selector: what to keep of the page
+  hide: '.viewer .ad',             // optional: what to leave out of it
+  background: '#111',              // optional: the colour around and behind the content
+});
+view.onchange = ({ state, url }) => { spinner.hidden = state !== 'loading'; };
+view.ontap = ({ x, y }) => { if (x > .3 && x < .7) toggleBars(); };
+await view.load('https://www.site.example/read/13');   // the next chapter, in the same place
+view.close();
+```
+- The page is the site's own, as in a tab: the user's logins and cookies of the browser (never those of a private tab), its scripts, its settings and the ad rules. It loads completely; only what is not `content` is not drawn.
+  No `login` capability is needed. **The mini app cannot read the page, run anything in it or style it** beyond these options.
+- `url` and every page it leads to: a site in `hosts`, HTTPS on port 443; anything else rejects with `denied`. `tide.embed` rejects with `bad_request` for a wrong option. It resolves when the page has been asked for, not when it is there.
+- `view.state`, and `onchange` with every change of it or of `view.url`:
+  - `loading`: nothing is drawn, so what the element holds shows through. Put a spinner there.
+  - `ready`: the content is there and drawn.
+  - `page`: the page is there without `content`, for example a login, a check for humans, or a site that looks different now. Tide shows the whole page with a bar naming the site. When the content comes, it goes back to `ready`.
+  - `failed`: the page did not load. Tide shows why, and a button to try again.
+- `view.url` follows the page. When the user taps the site's own "next", update your title from it.
+- `ontap`: a tap that is for nothing in the page (no link, button, field or video), with `x` and `y` from 0 to 1 in the element. The page gets the tap too: many viewers turn the page at the edges, so use the middle.
+- **It lies over the element.** Its place, its size and whether it is visible follow the element, also while it moves. **Nothing of the mini app can lie over it**: give the element less room when bars appear, and hide it
+  (`hidden`, `visibility`, `opacity: 0`) or `close()` it for a sheet or dialog. It is not cut by a parent with `overflow`, and does not take on rounded corners. Smaller than 200 × 200 points it is not shown.
+- The content scrolls inside the element. Let the element fill the screen or the space between the bars, not sit in a scrolling page.
+- `content` and `hide` are looked for in the page itself, not in its frames or shadow roots, and cannot use `:has()`. If several elements fit, all are shown. The content keeps the site's own layout and style.
+- A tap on a link to another site opens it as `tide.openPage` does. Other apps, downloads, and new windows and redirects to other sites are refused. The user can open the whole page from the menu of the mini app, which names the site.
+- One at a time: a new one closes the old. It ends with `view.close()`, when its element has been out of the document for 3 seconds, and with the page of the mini app. While the mini app is in the background, or a page lies over it, its videos pause.
+- In the simulator the site is not opened: a striped area stands for the content and shows its place, `content` and size. Only the phone tells whether `content` is right.
 
 ### `tide.login(url, options?)` → `boolean` (needs the `login` capability)
 Opens a page of a declared site over the mini app, where the user logs in as in the browser; the login is shared with the browser's own tabs.
@@ -282,14 +313,14 @@ await tide.player.close();
 ## Host protocol (for the two implementations, not for mini apps)
 
 Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ list, title, titles, index, position }`, `player.go` `{ index }`, `player.close`, `log` `{ level, message }`,
-`login` `{ url, until? }` → boolean, `openPage` `{ url }` → boolean, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
+`login` `{ url, until? }` → boolean, `openPage` `{ url }` → `true`, `embed.open` `{ id, url, content, hide?, background?, frame }`, `embed.load` `{ id, url }`, `embed.frame` `{ id, frame }`, `embed.close` `{ id }`, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
 `image.stop` `{ addresses }`: no `<img>` shows these pictures any more. WebKit would go on loading them, so the host ends the requests; Chrome does it by itself.
 `tide.image` gives `/__tide__/image?url=…&referer=…`, both percent-encoded. The host answers it with GET, for pages of the mini app only, and trusts nothing in it.
 `tide.file` reads `/__tide__/file?url=…&referer=…` the same way, with the header `X-Tide-File: 1`. Without it the host answers 403 and asks no site: no tag, `import`, worker or link can send a header, and WebKit
 does not tell a scheme handler what a request is for. The answer is always `application/octet-stream` with `nosniff`, `no-store` and the policy `default-src 'none'; sandbox`. `X-Tide-Result` in it means there is
 no file: the status of the site if that is not 200, or else the code of the error, with the message as the body. The host refuses to open anything in `__tide__` as a page.
 `__tideHost` also carries `locale` and `strings`: the texts for that language, with the missing ones filled in from `default`.
-The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
+The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })`, `__tideReceive('embed', { id, type: 'change', state, url } | { id, type: 'tap', x, y })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
 Calls are accepted only from the main frame of the mini app's own origin.
 The host keeps the last 200 log lines (page errors, failed calls, failed files) for "copy error report". While dev mode is on in Tide, a mini app pushed from a computer also reports `console.debug`, `log` and `info`, and the computer can read them (`tideapp push`).
 A check by a site is logged in Tide with the level `check`: a number for each request that met it and for each check, whether the page was shown, how it ended,
@@ -297,6 +328,8 @@ and the status of the request sent again. Only the site's name is logged, no add
 Finding a video in an `embed`: 11 s, then one new attempt of 15 s, then `failed`. Found addresses are reused for at most one hour.
 A check by the site: one page per site at a time; calls that meet the check meanwhile wait for it, then each is sent once more. After the user has
 closed it, calls to that site fail with `verification` for 3 s without showing it again, so that calls that were already on their way do not open it once more. A mini app that is not on screen never shows it.
-`openPage`: `navigator.userActivation` in the API is only for a clear error. The host hears taps itself, in a script world the page cannot see, and one tap counts once, for 5 seconds. A page has a new store that
-is not kept and a configuration of its own: no `tide`, no scripts, no message handlers, no `tide-app:` addresses. Neither its address nor its title is logged or answered.
+`openPage` and `openURL`: `navigator.userActivation` in the API is only for a clear error. The host hears taps itself, in a script world the page cannot see, and one tap counts once, for 5 seconds. A page of `openPage`
+is a tab of the browser that is not in the list of tabs: no `tide`, no `tide-app:` addresses. Neither its address nor its title is logged or answered.
+`embed`: `frame` is `[x, y, width, height]` in points of the mini app's window, all 0 while the element is not visible. `id` is new for every view; the host ignores calls with an old one, and the API events with one.
+The content is singled out by a style sheet in a script world of its own, built through `selectorText`, so an option can only ever be a selector or a colour. The log names the site, never the address.
 Without `login`, and with `credentials: 'omit'`, only the cookies of the check itself (`cf_clearance`, `__cf_bm`, `_cfuvid`) are sent.

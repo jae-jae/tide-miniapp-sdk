@@ -27,7 +27,7 @@ function normalizeStep(raw) {
     throw new Error('Step must be an object.');
   }
   if (raw.action) return raw;
-  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login', 'page']) {
+  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login', 'page', 'embed']) {
     if (key in raw) {
       const { [key]: val, ...rest } = raw;
       if (val && typeof val === 'object' && !Array.isArray(val)) {
@@ -402,9 +402,21 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
           if (typeof step.value !== 'boolean') throw new Error('A login step is true or false: { "login": true }');
           srv.setNextLogin(step.value);
         } else if (step.action === 'page') {
-          if (!['open', 'cancel', 'close'].includes(step.value)) throw new Error('A page step is "open", "cancel" or "close": { "page": "open" }');
+          if (step.value !== 'close') throw new Error('A page step closes the page: { "page": "close" }. tide.openPage opens it without asking the user.');
           const rect = await findInSession(shellSessionId, undefined, { selector: `[data-testid="page-${step.value}"]`, timeout: step.timeout ?? 10_000 });
           await dispatchMouseTap(chrome, shellSessionId, rect.left + rect.width / 2, rect.top + rect.height / 2);
+          await sleep(120);
+        } else if (step.action === 'embed') {
+          const view = { selector: '[data-testid="embed-view"]', timeout: step.timeout ?? 10_000 };
+          if (step.value === 'tap') {
+            const rect = await findInSession(shellSessionId, undefined, view);
+            await dispatchMouseTap(chrome, shellSessionId, rect.left + rect.width * (step.x ?? 0.5), rect.top + rect.height * (step.y ?? 0.5));
+          } else if (step.url || ['page', 'failed', 'ready'].includes(step.state)) {
+            const problem = await evalInSession(chrome, shellSessionId, `window.__tideSimEmbed(${JSON.stringify({ url: step.url, state: step.state })})`);
+            if (problem) throw new Error(problem);
+          } else {
+            throw new Error('An embed step is "tap", { "url": "https://…" } or { "state": "ready" | "page" | "failed" }: { "embed": "tap" }');
+          }
           await sleep(120);
         } else if (step.action === 'resume') {
           const away = Number(step.away ?? (typeof step.value === 'number' ? step.value : 600_000));
@@ -472,6 +484,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     calls: state.calls,
     verificationCalls: state.verificationCalls,
     simulatedPages: state.simulatedPages,
+    simulatedEmbeds: state.simulatedEmbeds,
     playerEvents: state.playerEvents,
     media: state.media,
     errors: pageErrors,
@@ -485,6 +498,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   console.log(`Run [${report.theme}${screen}] ${ok ? 'PASSED' : 'FAILED'}${testOriginMap ? ' with mock data' : ''}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
   if (testOriginMap) console.log(`  Mock data: ${describeOriginMap(testOriginMap)}. This run says nothing about the real site.`);
   if (state.simulatedPages) console.log(`  ${state.simulatedPages} page(s) of tide.openPage were simulated: no site was opened. Try them on the phone.`);
+  if (state.simulatedEmbeds) console.log(`  ${state.simulatedEmbeds} page(s) of tide.embed were simulated: no site was opened. Whether \`content\` finds the right part shows only on the phone.`);
   if (!ok) {
     for (const s of stepResults.filter(x => !x.ok)) {
       console.error(`  Step #${s.index + 1} (${s.action}) failed: ${s.error}`);

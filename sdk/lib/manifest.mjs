@@ -170,7 +170,7 @@ export function loadPackageFiles(targetPath) {
 
 /**
  * Strips comments and string/template literals from JS for accurate static pattern scanning.
- * Also yields the literal addresses given to `tide.fetch(...)`, `tide.image(...)`, `tide.file(...)` and `tide.openPage(...)`, and what needs the login or page capability.
+ * Also yields the literal addresses given to `tide.fetch(...)`, `tide.image(...)`, `tide.file(...)` and `tide.embed(...)`, and what needs the login or page capability.
  */
 function scanJavaScript(code) {
   const issues = [];
@@ -230,7 +230,7 @@ function scanJavaScript(code) {
     if (ch === "'" || ch === '"' || ch === '`') {
       const beforeQuote = stripped.slice(-400);
       const str = skipString(ch);
-      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image|file|openPage)\s*\(\s*$/)?.[1]
+      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image|file|embed)\s*\(\s*$/)?.[1]
         ?? beforeQuote.match(/\btide\s*\.\s*(image|file)\s*\([^()]*\breferer\s*:\s*$/)?.[1];
       if (call) {
         const cleanUrl = str.content.split('${')[0];
@@ -246,7 +246,7 @@ function scanJavaScript(code) {
     i++;
   }
 
-  // Check eval(, new Function( / Function(, tide.login(, tide.openPage(, and credentials option
+  // Check eval(, new Function( / Function(, tide.login(, tide.embed(, and credentials option
   const lines = stripped.split('\n');
   lines.forEach((ln, idx) => {
     const lineNum = idx + 1;
@@ -278,11 +278,11 @@ function scanJavaScript(code) {
         message: 'credentials option is passed without "login" declared in manifest.capabilities.',
       });
     }
-    if (/\btide\s*(?:\?\.)?\.\s*openPage\s*\(/.test(ln)) {
+    if (/\btide\s*(?:\?\.)?\.\s*embed\s*\(/.test(ln)) {
       capabilityUsages.push({
         line: lineNum,
         capability: 'page',
-        message: 'tide.openPage() is called without "page" declared in manifest.capabilities.',
+        message: 'tide.embed() is called without "page" declared in manifest.capabilities.',
       });
     }
   });

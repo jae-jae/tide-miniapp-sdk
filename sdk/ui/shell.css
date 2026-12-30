@@ -404,35 +404,29 @@ body {
   flex: none;
 }
 
-/* tide.openPage, simulated */
-.page-ask {
+/* tide.embed, simulated. Nothing of the mini app can lie over it, as on the phone. */
+.embed-clip {
   position: absolute;
   inset: 0;
-  z-index: 40;
+  z-index: 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+.embed-view {
+  position: absolute;
   display: grid;
   place-items: center;
-  background: rgba(0, 0, 0, 0.35);
-}
-.page-ask-box {
-  width: min(300px, 86%);
-  padding: 18px;
-  border-radius: 26px;
-  background: var(--panel-bg);
+  padding: 16px;
+  background: repeating-linear-gradient(45deg, #8881 0 12px, #8883 12px 24px), var(--panel-bg);
   color: var(--text);
+  text-align: center;
+  font-size: 13px;
+  overflow: hidden;
   overflow-wrap: anywhere;
+  pointer-events: auto;
 }
-.page-ask-box p { margin: 8px 0 16px; font-size: 13px; color: var(--dim); }
-.page-ask-actions { display: flex; gap: 8px; }
-.page-ask-actions button {
-  flex: 1;
-  min-height: 44px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--code-bg);
-  color: var(--text);
-  font-weight: 600;
-  cursor: pointer;
-}
+
+/* tide.openPage, simulated */
 .page-view {
   position: absolute;
   inset: 0;

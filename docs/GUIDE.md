@@ -72,7 +72,7 @@ Before anything is installed or updated, Tide shows what the mini app asks for:
 - **Login**: with this permission, Tide sends your login along to the listed sites. If you are not logged in, it opens the site's own page. The mini app never sees your password or cookies.
 - **Checks that you are human**: Tide shows you the site's page and goes on when you have passed. During development, `node sdk/bin/tideapp.mjs login <folder> <address>` opens a browser window for this.
 - **Player**: it can play video and audio in Tide's player.
-- **Pages**: after you tap and agree, it can show a page of the listed sites over the mini app. The page does not have your logins, and the mini app cannot see what is in it. What the page stored is erased when you close it.
+- **Pages of the site inside the mini app**: with this permission, it can show pages of the listed sites, or the main part of them, inside its own screen, with your logins as in the browser. The mini app cannot see what is in them. Its menu says which site the content is from and opens the whole page. Any mini app can open a web page after you tap a link; that is the same as opening it in the browser.
 
 What a mini app keeps is separate from every other mini app. In **About** you can clear its cache; favorites and progress stay. In **More → Mini Apps** you can disable a mini app or a whole subscription without losing data, and change the order on the start page.
 

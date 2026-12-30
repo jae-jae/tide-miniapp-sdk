@@ -14,7 +14,7 @@ node sdk/bin/tideapp.mjs new ./my-app --id com.example.myapp --name "My App"
 
 ## Check (`check`)
 
-Checks a folder or a `.tideapp` file against every rule of `SPEC.md`: manifest fields, size and number of files, safe paths, the icon, inline scripts and handlers, remote styles and `eval`, unknown fields, `i18n.json` and missing translations, texts that do not exist, `tide.fetch`, `tide.image` and `tide.file` to sites that are not declared, a missing `login` or `page` capability. Exits with an error code when there are errors.
+Checks a folder or a `.tideapp` file against every rule of `SPEC.md`: manifest fields, size and number of files, safe paths, the icon, inline scripts and handlers, remote styles and `eval`, unknown fields, `i18n.json` and missing translations, texts that do not exist, `tide.fetch`, `tide.image`, `tide.file` and `tide.embed` to sites that are not declared, a missing `login` or `page` capability. Exits with an error code when there are errors.
 
 ```bash
 node sdk/bin/tideapp.mjs check ./my-app
@@ -121,9 +121,10 @@ node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/out
 | `player` | `{ "player": "next" }` (also `play`, `close`, `mute`) |
 | `resume` | `{ "resume": { "away": 600000 } }` (calls `tide.app.onresume`) |
 | `login` | `{ "login": true }` (what the next `tide.login` answers; `false` without it) |
-| `page` | `{ "page": "open" }` (also `cancel`, `close`: what the user does with `tide.openPage`) |
+| `page` | `{ "page": "close" }` (the user closes the page of `tide.openPage`) |
+| `embed` | `{ "embed": "tap" }` (with `"x"` and `"y"` from 0 to 1 for another place than the middle), `{ "embed": { "url": "https://site.example/2" } }`, `{ "embed": { "state": "page" } }` (also `failed`, `ready`): what happens in the page of `tide.embed` |
 
-Pages of `tide.openPage` are only simulated, in `dev` and in `run`: the question and the bar are there, and a plain screen instead of the site, which gets no request. The summary says how many (`simulatedPages` in `report.json`). Nothing in such a run tells how the site's page looks or behaves in Tide.
+Pages of `tide.openPage` and `tide.embed` are only simulated, in `dev` and in `run`: a plain screen under the bar, or a striped area at the place of the element, stands for the site, which gets no request. The summary says how many (`simulatedPages` and `simulatedEmbeds` in `report.json`). Nothing in such a run tells how the site's page looks or behaves in Tide.
 
 ## On the phone (`push`, `log`, `shot`)
 
