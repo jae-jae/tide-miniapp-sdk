@@ -258,7 +258,7 @@ view.close();
   - `failed`: the page did not load. Tide shows why, and a button to try again.
 - `view.url` follows the page, and is the new address from the start of `view.load()`. When the user taps the site's own "next", update your title from it.
 - `fill`, for a site that gives its viewer a height of its own, such as 500 pixels on a phone: name one element, and it gets the height of yours, less what the other parts of `content` need, for example a row of buttons
-  below it. It follows every change of size, and the page hears of it with a `resize` event. A tall text that scrolls needs no `fill`.
+  below it. Room is kept only for parts that `content` names, and not for those the site places with `position: absolute` or `fixed`. It follows every change of size, and the page hears of it with a `resize` event. A tall text that scrolls needs no `fill`.
 - `whole`, for what the content is of no use without, such as a login or an offer to buy that the site draws outside `content`, or a class that only locked pages have. The page is shown whole as long as the site shows such an element,
   also when the content is there. One that is in the page but hidden (`display`, `visibility`, `opacity: 0`, no size) does not count.
 - `ontap`: a tap that is for nothing in the page (no link, button, field or video), with `x` and `y` from 0 to 1 in the element. The page gets the tap too: many viewers turn the page at the edges, so use the middle.
