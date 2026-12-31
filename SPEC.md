@@ -207,7 +207,7 @@ const zip = await new Blob(parts).arrayBuffer();
 - There is no unpacking: read the ZIP yourself.
 
 ### `tide.openURL(url)`
-Opens an http(s) page in a normal browser tab. The mini app goes to the background and stays in memory for a while. Works only right after a tap (`denied` otherwise), and not while a page of `tide.openPage` is open (`limit`).
+Opens an http(s) page in a browser tab; in private browsing, in a private one. The mini app goes to the background and stays in memory for a while. Works only right after a tap (`denied` otherwise), and not while a page of `tide.openPage` is open (`limit`).
 
 ### `tide.openPage(url)` → `true`
 Opens any http(s) page over the mini app, without leaving it. It is the browser: the user's logins, cookies, ad rules, scripts and settings are there, links lead anywhere, and new windows, downloads, videos and
