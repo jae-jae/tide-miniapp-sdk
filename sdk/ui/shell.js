@@ -566,27 +566,41 @@
     if (embed) activePort?.postMessage({ type: 'receive', event: 'embed', payload: { id: embed.id, ...payload } });
   }
 
-  function placeEmbed([x, y, width, height]) {
+  function placeEmbed(frame) {
+    const [, , width, height] = frame;
+    embed.frame = frame;
     embed.isPlaced = width >= 200 && height >= 200; // any smaller is not shown on the phone either
-    Object.assign($('embed-view').style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` });
     drawEmbed();
   }
 
   function drawEmbed() {
-    $('embed-view').classList.toggle('hidden', !embed?.isPlaced || embed.state === 'loading');
+    const el = $('embed-view');
+    el.classList.toggle('hidden', !embed?.isPlaced || embed.state === 'loading');
+    const expanded = Boolean(embed && embed.overlay && embed.state === 'ready');
+    el.classList.toggle('expanded', expanded);
+    if (!embed) return;
+    if (expanded) {
+      Object.assign(el.style, { left: '0px', top: '0px', width: '100%', height: '100%' });
+    } else if (embed.frame) {
+      const [x, y, width, height] = embed.frame;
+      Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` });
+    }
   }
 
-  function setEmbed(state, url = embed.url) {
-    Object.assign(embed, { state, url });
-    $('embed-site').textContent = `${new URL(url).hostname}${state === 'ready' ? '' : ` (${state})`}`;
+  function setEmbed(state, url = embed.url, overlay = embed.overlay) {
+    const nextOverlay = state === 'ready' ? Boolean(overlay) : false;
+    Object.assign(embed, { state, url, overlay: nextOverlay });
+    $('embed-site').textContent = `${new URL(url).hostname}${state === 'ready' ? (nextOverlay ? ' (overlay)' : '') : ` (${state})`}`;
     drawEmbed();
-    tellEmbed({ type: 'change', state, url });
+    tellEmbed({ type: 'change', state, url, overlay: nextOverlay });
   }
 
   function showEmbed(url) {
     clearTimeout(embed.timer);
-    setEmbed('loading', url);
-    embed.timer = setTimeout(() => setEmbed('ready'), 300);
+    setEmbed('loading', url, false);
+    embed.timer = setTimeout(() => {
+      if (embed) setEmbed('ready', embed.url, false);
+    }, 300);
   }
 
   function closeEmbed() {
@@ -597,14 +611,16 @@
 
   $('embed-view').addEventListener('click', e => {
     const box = $('embed-view').getBoundingClientRect();
-    if (embed.state === 'ready') tellEmbed({ type: 'tap', x: (e.clientX - box.x) / box.width, y: (e.clientY - box.y) / box.height });
+    if (embed?.state === 'ready' && !embed.overlay) tellEmbed({ type: 'tap', x: (e.clientX - box.x) / box.width, y: (e.clientY - box.y) / box.height });
   });
 
   /** For steps: what the page would do by itself. */
-  window.__tideSimEmbed = ({ url, state }) => {
+  window.__tideSimEmbed = ({ url, state, overlay }) => {
     if (!embed) return 'No page of tide.embed is open.';
     clearTimeout(embed.timer);
-    setEmbed(state ?? 'ready', url);
+    const nextState = overlay !== undefined ? (state ?? embed.state) : (state ?? 'ready');
+    const nextOverlay = overlay !== undefined ? overlay : embed.overlay;
+    setEmbed(nextState, url ?? embed.url, nextOverlay);
     return null;
   };
 
@@ -686,7 +702,7 @@
           }
           if (op === 'embed.open') {
             closeEmbed();
-            embed = { id: data.id, url: data.url, state: 'loading' };
+            embed = { id: data.id, url: data.url, state: 'loading', overlay: false, frame: data.frame, isPlaced: false };
             $('embed-content').textContent = data.content;
             $('embed-view').style.backgroundColor = data.background || '';
             placeEmbed(data.frame);

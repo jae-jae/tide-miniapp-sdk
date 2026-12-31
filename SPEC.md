@@ -124,8 +124,8 @@ Every function except `tide.t` and `tide.image` returns a Promise. A failure rej
 `bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, the capability is not declared, or the user has not just tapped), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ### `tide.version`, `tide.platform`
-`8`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
-An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.embed === 'function'` (since `7`; `fill` and `whole` since `8`, an older one leaves them out), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
+`9`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.embed === 'function'` (since `7`; `fill` and `whole` since `8`, `overlay` since `9`; an older one leaves them out), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
 
 ### `tide.t(key, values?)` → string, `tide.locale`
 The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
@@ -241,8 +241,9 @@ const view = await tide.embed('https://www.site.example/read/12', {
   background: '#111',              // optional: the colour around and behind the content
   fill: '#viewer .pages',          // optional: the part of the content that takes the height the rest of it leaves
   whole: '#login, .buy',           // optional: when one of these is to be seen, the whole page is shown at once
+  overlay: '.sheet, .dialog',      // optional: floating menus or sheets outside content; expands over the mini app while shown
 });
-view.onchange = ({ state, url }) => { spinner.hidden = state !== 'loading'; };
+view.onchange = ({ state, url, overlay }) => { spinner.hidden = state !== 'loading'; };
 view.ontap = ({ x, y }) => { if (x > .3 && x < .7) toggleBars(); };
 await view.load('https://www.site.example/read/13');   // the next chapter, in the same place
 view.close();
@@ -250,7 +251,7 @@ view.close();
 - The page is the site's own, as in a tab: the user's logins and cookies of the browser (never those of a private tab), its scripts, its settings and the ad rules. It loads completely; only what is not `content` is not drawn.
   No `login` capability is needed. **The mini app cannot read the page, run anything in it or style it** beyond these options.
 - `url` and every page it leads to: a site in `hosts`, HTTPS on port 443; anything else rejects with `denied`. `tide.embed` rejects with `bad_request` for a wrong option. It resolves when the page has been asked for, not when it is there.
-- `view.state`, and `onchange` with every change of it or of `view.url`:
+- `view.state`, `view.overlay`, and `onchange` with every change of `state`, `url` or `overlay`:
   - `loading`: nothing is drawn, so what the element holds shows through. Put a spinner there.
   - `ready`: the content is there and drawn.
   - `page`: the page is there without `content`, for example a login, a check for humans, or a site that looks different now. Tide shows the whole page with a bar naming the site. When the content comes, it goes back to `ready`.
@@ -261,12 +262,15 @@ view.close();
   below it. Room is kept only for parts that `content` names, and not for those the site places with `position: absolute` or `fixed`. It follows every change of size, and the page hears of it with a `resize` event. A tall text that scrolls needs no `fill`.
 - `whole`, for what the content is of no use without, such as a login or an offer to buy that the site draws outside `content`, or a class that only locked pages have. The page is shown whole as long as the site shows such an element,
   also when the content is there. One that is in the page but hidden (`display`, `visibility`, `opacity: 0`, no size) does not count.
+- `overlay`, for a floating menu, bottom sheet, or dialog that the site draws outside `content` (or that needs more room than the element), such as a player's settings menu. While the site shows such an element, Tide shows it along with
+  `content` — keeping the rest of the page hidden and without switching to the whole-page bar — and temporarily expands the view to cover the mini app's screen (transparent around the content and overlay) so sheets sit at the bottom and backdrops dim the screen.
+  When the site hides it again, the view returns to the element's place and size. `view.overlay` is `true` meanwhile and resets to `false` on `view.load()` and when `state !== 'ready'`. Hidden elements (`display`, `visibility`, `opacity: 0`, no size) do not count. `whole` takes precedence over `overlay`.
 - `ontap`: a tap that is for nothing in the page (no link, button, field or video), with `x` and `y` from 0 to 1 in the element. The page gets the tap too: many viewers turn the page at the edges, so use the middle.
-  Some turn it wherever they are tapped: then leave `ontap` alone, or bars come and go with every page.
+  Some turn it wherever they are tapped: then leave `ontap` alone, or bars come and go with every page. While `view.overlay` is `true`, `ontap` is not called (taps go to the overlay and its backdrop).
 - **It lies over the element.** Its place, its size and whether it is visible follow the element, also while it moves. **Nothing of the mini app can lie over it**: give the element less room when bars appear, and hide it
   (`hidden`, `visibility`, `opacity: 0`) or `close()` it for a sheet or dialog. It is not cut by a parent with `overflow`, and does not take on rounded corners. Smaller than 200 × 200 points it is not shown.
 - The content scrolls inside the element. Let the element fill the screen or the space between the bars, not sit in a scrolling page.
-- `content`, `hide`, `fill` and `whole` are looked for in the page itself, not in its frames or shadow roots, and cannot use `:has()`. If several elements fit, all are shown. The content keeps the site's own layout and style.
+- `content`, `hide`, `fill`, `whole` and `overlay` are looked for in the page itself, not in its frames or shadow roots, and cannot use `:has()`. If several elements fit, all are shown. The content keeps the site's own layout and style.
 - A tap on a link to another site opens it as `tide.openPage` does. Other apps, downloads, and new windows and redirects to other sites are refused. The user can open the whole page from the menu of the mini app, which names the site.
 - One at a time: a new one closes the old. It ends with `view.close()`, when its element has been out of the document for 3 seconds, and with the page of the mini app. While the mini app is in the background, or a page lies over it, its videos pause.
 - In the simulator the site is not opened: a striped area stands for the content and shows its place, `content` and size. Only the phone tells whether `content` is right.
@@ -321,14 +325,14 @@ await tide.player.close();
 ## Host protocol (for the two implementations, not for mini apps)
 
 Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ list, title, titles, index, position }`, `player.go` `{ index }`, `player.close`, `log` `{ level, message }`,
-`login` `{ url, until? }` → boolean, `openPage` `{ url }` → `true`, `embed.open` `{ id, url, content, hide?, background?, frame }`, `embed.load` `{ id, url }`, `embed.frame` `{ id, frame }`, `embed.close` `{ id }`, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
+`login` `{ url, until? }` → boolean, `openPage` `{ url }` → `true`, `embed.open` `{ id, url, content, hide?, background?, fill?, whole?, overlay?, frame }`, `embed.load` `{ id, url }`, `embed.frame` `{ id, frame }`, `embed.close` `{ id }`, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
 `image.stop` `{ addresses }`: no `<img>` shows these pictures any more. WebKit would go on loading them, so the host ends the requests; Chrome does it by itself.
 `tide.image` gives `/__tide__/image?url=…&referer=…`, both percent-encoded. The host answers it with GET, for pages of the mini app only, and trusts nothing in it.
 `tide.file` reads `/__tide__/file?url=…&referer=…` the same way, with the header `X-Tide-File: 1`. Without it the host answers 403 and asks no site: no tag, `import`, worker or link can send a header, and WebKit
 does not tell a scheme handler what a request is for. The answer is always `application/octet-stream` with `nosniff`, `no-store` and the policy `default-src 'none'; sandbox`. `X-Tide-Result` in it means there is
 no file: the status of the site if that is not 200, or else the code of the error, with the message as the body. The host refuses to open anything in `__tide__` as a page.
 `__tideHost` also carries `locale` and `strings`: the texts for that language, with the missing ones filled in from `default`.
-The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })`, `__tideReceive('embed', { id, type: 'change', state, url } | { id, type: 'tap', x, y })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
+The host calls `__tideReceive('player', state)`, `__tideReceive('resume', { away })`, `__tideReceive('embed', { id, type: 'change', state, url, overlay } | { id, type: 'tap', x, y })` and `await __tideSource(list, index)` → `{ ok, value } | { ok, code, message }`.
 Calls are accepted only from the main frame of the mini app's own origin.
 The host keeps the last 200 log lines (page errors, failed calls, failed files) for "copy error report". While dev mode is on in Tide, a mini app pushed from a computer also reports `console.debug`, `log` and `info`, and the computer can read them (`tideapp push`).
 A check by a site is logged in Tide with the level `check`: a number for each request that met it and for each check, whether the page was shown, how it ended,

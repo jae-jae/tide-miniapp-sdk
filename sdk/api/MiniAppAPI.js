@@ -79,7 +79,7 @@
   };
   const embed = async (url, options) => {
     const page = address(url), content = selector(options?.content, 'content');
-    const [hide, fill, whole] = ['hide', 'fill', 'whole'].map(name => options[name] == null ? undefined : selector(options[name], name));
+    const [hide, fill, whole, overlay] = ['hide', 'fill', 'whole', 'overlay'].map(name => options[name] == null ? undefined : selector(options[name], name));
     const background = options.background == null ? undefined : String(options.background);
     if (background !== undefined && !CSS.supports('color', background)) bad(`embed: background is not a colour: ${background}`);
     const into = typeof options.into === 'string' ? document.querySelector(options.into) : options.into;
@@ -121,15 +121,16 @@
       changes.disconnect();
       for (const event of events) removeEventListener(event, wake, true);
     };
-    const now = { state: 'loading', url: page };
+    const now = { state: 'loading', url: page, overlay: false };
     const self = Object.seal({
       onchange: null,
       ontap: null,
       get state() { return now.state; },
       get url() { return now.url; },
+      get overlay() { return now.overlay; },
       async load(next) {
         const url = address(next), before = { ...now };
-        Object.assign(now, { state: 'loading', url });
+        Object.assign(now, { state: 'loading', url, overlay: false });
         try { await call('embed.load', { id, url }); } catch (error) { Object.assign(now, before); throw error; }
       },
       close() {
@@ -145,7 +146,7 @@
     } });
     view = self;
     sent = measure().join();
-    try { await call('embed.open', { id, url: page, content, hide, background, fill, whole, frame: measure() }); } catch (error) { stop(); throw error; }
+    try { await call('embed.open', { id, url: page, content, hide, background, fill, whole, overlay, frame: measure() }); } catch (error) { stop(); throw error; }
     if (!isOpen) return self;
     sizes.observe(into);
     sizes.observe(document.documentElement);
@@ -324,7 +325,7 @@
 
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 8,
+    version: 9,
     platform: host.platform,
     locale: host.locale,
     t,

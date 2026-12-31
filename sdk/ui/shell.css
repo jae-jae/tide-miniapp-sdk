@@ -425,6 +425,10 @@ body {
   overflow-wrap: anywhere;
   pointer-events: auto;
 }
+.embed-view.expanded {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
 
 /* tide.openPage, simulated */
 .page-view {

@@ -59,7 +59,7 @@ Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in head
 - `resume`: `{ "resume": { "away": 600000 } }` (fires `tide.app.onresume` with `away` in milliseconds)
 - `login`: `{ "login": true }` (what the next `tide.login` answers; it is `false` without this step)
 - `page`: `{ "page": "close" }` (the user closes the page of `tide.openPage`). Open it with a real `tap` step. The site is never opened: a plain screen stands for it, and `simulatedPages` in `report.json` counts them. Say so when you report a test.
-- `embed`: `{ "embed": "tap" }` (a tap in the content of `tide.embed`, in the middle or at `"x"` and `"y"` from 0 to 1), `{ "embed": { "url": "https://site.example/2" } }` (the page went there by itself), `{ "embed": { "state": "page" } }` or `"failed"`. The site is never opened here either (`simulatedEmbeds`).
+- `embed`: `{ "embed": "tap" }` (a tap in the content of `tide.embed`, in the middle or at `"x"` and `"y"` from 0 to 1), `{ "embed": { "url": "https://site.example/2" } }` (the page went there by itself), `{ "embed": { "state": "page" } }` or `"failed"`, `{ "embed": { "overlay": true } }` or `false`. The site is never opened here either (`simulatedEmbeds`).
 
 `report.json` in the output folder lists the steps with their durations, `tide` calls, player events, the player's requests for video (`media`: status and time) and errors. Look there first when a video does not start.
 
@@ -69,7 +69,7 @@ Every method except `tide.t` and `tide.image` returns a `Promise` and rejects wi
 
 ```js
 // Runtime info (do not branch logic on platform except for diagnostics)
-tide.version;  // 8
+tide.version;  // 9
 tide.platform; // 'ios' | 'simulator'
 
 // Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
@@ -208,6 +208,8 @@ function leave() { view?.close(); view = null; reader.hidden = true; }
   buttons for enlarging then do nothing, so take them away with `hide`.
 - **Locked pages**: look where the site puts its login and its offer to buy. A dialog is often outside `content`, so it would not be seen, and the content behind it is no use. Name the dialog, or a class that only locked pages have, in
   `whole`: Tide shows the whole page as soon as the site shows it.
+- **Menus or sheets outside `content`**: name them in `overlay` (such as a player's settings menu or bottom sheet). While the site shows one, Tide keeps the rest of the page hidden and temporarily expands the view over the mini app
+  instead of switching to the whole-page bar. `view.overlay` is `true` meanwhile and `ontap` is not called. `whole` takes precedence over `overlay`.
 - **`ontap`**: try first whether the site turns the page in the middle too. If it does, do not switch bars with a tap.
 - **Nothing of yours can lie over it.** Bars take room from the element (a flex column does it by itself); for a sheet or dialog set `visibility: hidden` on the element meanwhile. Do not put the element in a scrolling page.
 - Give it the background of the site's viewer, and the element and bars the same: then the seam cannot be seen.

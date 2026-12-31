@@ -411,11 +411,11 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
           if (step.value === 'tap') {
             const rect = await findInSession(shellSessionId, undefined, view);
             await dispatchMouseTap(chrome, shellSessionId, rect.left + rect.width * (step.x ?? 0.5), rect.top + rect.height * (step.y ?? 0.5));
-          } else if (step.url || ['page', 'failed', 'ready'].includes(step.state)) {
-            const problem = await evalInSession(chrome, shellSessionId, `window.__tideSimEmbed(${JSON.stringify({ url: step.url, state: step.state })})`);
+          } else if (step.url || ['page', 'failed', 'ready'].includes(step.state) || typeof step.overlay === 'boolean') {
+            const problem = await evalInSession(chrome, shellSessionId, `window.__tideSimEmbed(${JSON.stringify({ url: step.url, state: step.state, overlay: step.overlay })})`);
             if (problem) throw new Error(problem);
           } else {
-            throw new Error('An embed step is "tap", { "url": "https://…" } or { "state": "ready" | "page" | "failed" }: { "embed": "tap" }');
+            throw new Error('An embed step is "tap", { "url": "https://…" }, { "state": "ready" | "page" | "failed" } or { "overlay": true | false }: { "embed": "tap" }');
           }
           await sleep(120);
         } else if (step.action === 'resume') {
