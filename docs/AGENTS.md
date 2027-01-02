@@ -94,7 +94,7 @@ await tide.openURL('https://example.com/article');
 ```
 
 ### `tide.image`
-Use it when a site's pictures stay empty in a plain `<img>` and the site answers 403: many galleries and comic sites only give pictures to their own pages (`Referer`).
+Plain `<img>` tags send no `Referer` (`Referrer-Policy: no-referrer`). Only use `tide.image` when a site requires its own `Referer` (an empty `Referer` also answers 403): many galleries and comic sites only give pictures to their own pages.
 Test it on the computer: `curl -sI <picture>` against `curl -sI -e https://www.site.example/ <picture>`.
 ```js
 // At once, no await. Declare the site of the pictures and the site of the referer in "hosts".
@@ -463,7 +463,7 @@ await tide.player.close();
 - **Undeclared hosts**: `tide.fetch` rejects any domain (and any redirect target) not listed in `tideapp.json` `hosts`. Declare parent domains (e.g. `example.com` covers `api.example.com`).
 - **Chrome-only APIs**: Simulator runs in Chrome, but the real app runs in **iOS 26 WebKit**. Avoid Chrome-only CSS/JS (e.g. `Navigation` API, WebUSB/WebSerial, `requestVideoFrameCallback` assumptions, non-standard regex edge cases).
 - **Covers that are no pictures**: an address like `cover.b_0`, a `blob:` address in the site's page, or a picture with its tiles mixed up. See "Covers in pieces" in section 2; do not put a `tide.embed` in every card.
-- **403 for pictures**: the site wants a `Referer`. `referrerpolicy` cannot give one and `tide.fetch` drops the header: use `tide.image`, and `tide.file` for anything that is no picture.
+- **403 for pictures**: plain `<img>` sends no `Referer` (`Referrer-Policy: no-referrer`), so a 403 means the site requires its own `Referer` (empty `Referer` is refused too). `referrerpolicy` cannot give one and `tide.fetch` drops the header: use `tide.image`, and `tide.file` for anything that is no picture.
 - **`http:` image URLs**: `tide.fetch` requires HTTPS on port 443. For `<img>` tags in web content, Tide allows plain `http:` pictures, though `https:` is preferred when available for reliability and privacy.
 - **Caching signed video URLs**: Never persist `url`/`embed` stream addresses in `localStorage`. Tokens expire; fetch fresh in `source(index)`.
 - **Trusting site HTML**: Never insert scraped HTML directly into `innerHTML`. Always extract text with `.textContent` and escape every interpolated string (`esc(s)` replacing `& < > " '`).

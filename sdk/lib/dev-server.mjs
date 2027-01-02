@@ -25,6 +25,7 @@ import { I18N_FILE, checkI18n, isLanguageTag, localizeManifest, textsFor } from 
 
 export const APP_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+export const APP_REFERRER_POLICY = 'no-referrer';
 
 const SIMULATOR_CSS = `*, *::before, *::after {
   scrollbar-width: none !important;
@@ -335,7 +336,7 @@ export async function startSimulatorServer({
 
     const reqUrl = new URL(req.url, appOrigin);
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.writeHead(405, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Referrer-Policy': APP_REFERRER_POLICY, 'Cache-Control': 'no-store' });
       res.end('Method Not Allowed');
       return;
     }
@@ -350,6 +351,7 @@ export async function startSimulatorServer({
       res.writeHead(200, {
         'Content-Type': 'text/css; charset=utf-8',
         'Content-Security-Policy': APP_CSP,
+        'Referrer-Policy': APP_REFERRER_POLICY,
         'Cache-Control': 'no-store',
       });
       res.end(req.method === 'HEAD' ? undefined : SIMULATOR_CSS);
@@ -367,6 +369,7 @@ export async function startSimulatorServer({
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Content-Security-Policy': APP_CSP,
+        'Referrer-Policy': APP_REFERRER_POLICY,
         'Cache-Control': 'no-store',
       });
       res.end(req.method === 'HEAD' ? undefined : code);
@@ -377,6 +380,7 @@ export async function startSimulatorServer({
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Content-Security-Policy': APP_CSP,
+        'Referrer-Policy': APP_REFERRER_POLICY,
         'Cache-Control': 'no-store',
       });
       res.end(req.method === 'HEAD' ? undefined : miniAppApiBytes);
@@ -390,20 +394,20 @@ export async function startSimulatorServer({
     try {
       classified = classifyArchivePath(relPath);
     } catch {
-      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Referrer-Policy': APP_REFERRER_POLICY, 'Cache-Control': 'no-store' });
       res.end('Not Found');
       addLog('error', `404 (invalid path): /${relPath}`);
       return;
     }
     if (classified.ignored || classified.path.split('/')[0] === RESERVED_FOLDER) {
-      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Referrer-Policy': APP_REFERRER_POLICY, 'Cache-Control': 'no-store' });
       res.end('Not Found');
       return;
     }
 
     const absFile = path.resolve(appDir, classified.path);
     if (!absFile.startsWith(appDir + path.sep) || !fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Cache-Control': 'no-store' });
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Security-Policy': APP_CSP, 'Referrer-Policy': APP_REFERRER_POLICY, 'Cache-Control': 'no-store' });
       res.end('Not Found');
       addLog('error', `404: /${classified.path}`);
       return;
@@ -430,6 +434,7 @@ export async function startSimulatorServer({
       'Content-Type': contentType,
       'Content-Length': String(body.length),
       'Content-Security-Policy': APP_CSP,
+      'Referrer-Policy': APP_REFERRER_POLICY,
       'Cache-Control': 'no-store',
     });
     res.end(req.method === 'HEAD' ? undefined : body);

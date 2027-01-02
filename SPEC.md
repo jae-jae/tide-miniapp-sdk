@@ -107,6 +107,7 @@ A subscription adds several mini apps with one link, and keeps them up to date. 
 - Content Security Policy, sent with every file:
   `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
   So: no inline `<script>`, no `onclick=""`, no CDN, no `eval`. Pictures may come from any site.
+- `Referrer-Policy: no-referrer` is sent with every file, so a plain `<img>` never sends the mini app's internal address as `Referer`. For pictures whose site requires its own `Referer`, use `tide.image`.
 - `navigator.wakeLock.request('screen')` keeps the screen on, as in Safari: until it is released, or the mini app leaves the screen. Ask only while the user follows something without touching it.
 - Web Audio goes on in the background and with the screen locked after `navigator.audioSession.type = 'playback'`, and ignores the silent switch. Sound stops when the user closes the mini app.
 - The app cannot navigate away from its own files, nor to an address in `__tide__`. `history.pushState` works, and swiping from the left edge goes back.
