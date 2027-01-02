@@ -18,6 +18,8 @@ import { DownloadServer, FILE, PICTURE, RESERVED_FOLDER } from './download-proxy
 import { describeOriginMap, fetchThroughMap } from './origin-map.mjs';
 import { ProfileSession } from './profile.mjs';
 import { playerHeight, SCREEN_SIZES } from './screen-size.mjs';
+import { createSystemFetch } from './system-fetch.mjs';
+import { SimulatedTranslation, TranslateError } from './translate.mjs';
 import { classifyArchivePath } from './zip.mjs';
 import { I18N_FILE, checkI18n, isLanguageTag, localizeManifest, textsFor } from './i18n.mjs';
 
@@ -137,7 +139,10 @@ function createTemporaryProfile() {
   return { dir, remove };
 }
 
-/** `testOriginMap` is what `--map` gave. It takes a temporary profile, whatever TIDEAPP_PROFILE says; only `profileDir` changes that. */
+/**
+ * `testOriginMap` is what `--map` gave. It takes a temporary profile, whatever TIDEAPP_PROFILE says; only `profileDir` changes that.
+ * `net` is what `--net` gave: with 'system', `tide.fetch` goes through the network of macOS.
+ */
 export async function startSimulatorServer({
   dir,
   port = 0,
@@ -149,6 +154,7 @@ export async function startSimulatorServer({
   profileDir = undefined,
   testOriginMap = null,
   size = SCREEN_SIZES.default,
+  net = 'node',
   onWait = () => {},
 } = {}) {
   const appDir = path.resolve(dir);
@@ -198,6 +204,8 @@ export async function startSimulatorServer({
   /** The id of the open `tide.embed`. The screen of the simulator draws a plain area in its place. */
   let embed = null;
   let simulatedEmbeds = 0;
+  const translation = new SimulatedTranslation();
+  let simulatedTranslations = 0;
   const challengeCoordinator = new ChallengeCoordinator({
     isBlocked: () => activePage !== null,
     onWait: ({ siteKey, url, again }) => {
@@ -213,6 +221,7 @@ export async function startSimulatorServer({
   let nextLogin = null;
 
   const embedResolver = new EmbedResolver({ originMap: testOriginMap });
+  const systemNet = net === 'system' ? createSystemFetch() : null;
   const downloads = [[PICTURE, 'image'], [FILE, 'file']].map(([kind, category]) =>
     new DownloadServer(kind, { cookieJar: profileSession, testOriginMap, onFailure: message => addLog('warn', message, category) }));
 
@@ -246,6 +255,20 @@ export async function startSimulatorServer({
     calls.push(entry);
     if (calls.length > 200) calls.shift();
     broadcastSse('call', entry);
+  }
+
+  let blockedCalls = 0;
+  const blockedSites = new Set();
+  /** The mini app gets the answer as it came. This only says what it may mean, once for each site. */
+  function notePlainBlock({ host, status }) {
+    blockedCalls += 1;
+    if (blockedSites.has(host)) return;
+    blockedSites.add(host);
+    const what = `${host} answered ${status} through Cloudflare, without asking for a check`;
+    addLog('warn', temporaryProfile ? `${what}: this is what the server of --map answered.`
+      : systemNet ? `${what}, also with --net system. Try it on a phone (tideapp push): if it is refused there too, the site says no to this request or to your network.`
+        : `${what}. It may refuse only the simulator, whose connections are not those of the phone. `
+          + `${process.platform === 'darwin' ? 'Try again with --net system, or' : 'Try it'} on a phone (tideapp push), before you change the mini app.`, 'call');
   }
 
   function broadcastSse(event, data) {
@@ -551,6 +574,8 @@ export async function startSimulatorServer({
             appDir,
             testOriginMap,
             mocked: Boolean(temporaryProfile),
+            fetchImpl: systemNet?.fetch,
+            onPlainBlock: notePlainBlock,
             openChallenge: headless ? null : ({ url }) => profileSession.openChallengeWindow({ url }),
           });
           reply = { ok: true, value: val };
@@ -695,6 +720,31 @@ export async function startSimulatorServer({
         const summary = reply.ok ? `${site} → true (simulated: the site was not opened)` : site;
         addCall({ at: new Date().toISOString(), op, summary, durationMs: Date.now() - startedAt, ok: reply.ok, ...(reply.ok ? {} : { code: reply.code, message: reply.message }) });
         if (!reply.ok) addLog('warn', `tide.openPage rejected [${reply.code}]: ${reply.message}`, 'call');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(reply));
+        return;
+      }
+
+      if (op === 'translate' || op === 'prepareTranslation') {
+        // Neither the log nor the report has the texts, as on the phone.
+        let summary = `${op === 'translate' ? `${data?.texts?.length ?? 0} text(s)` : data?.from} to ${data?.to}`;
+        try {
+          if (op === 'translate') {
+            const items = translation.translate(data);
+            const count = status => items.filter(item => item.status === status).length;
+            reply = { ok: true, value: items };
+            simulatedTranslations += 1;
+            summary += ` → ${['translated', 'same', 'missing', 'unknown'].filter(count).map(status => `${count(status)} ${status}`).join(', ')} (simulated)`;
+          } else {
+            if (activePage || loginOpen || challengeCoordinator.active) throw new TranslateError('limit', 'A page, a login or a check is open.');
+            reply = { ok: true, value: translation.prepare(data) };
+            summary += ` → ${reply.value} (simulated)`;
+          }
+        } catch (err) {
+          reply = { ok: false, code: err instanceof TranslateError ? err.code : 'internal', message: err.message };
+          addLog('warn', `tide.${op} rejected [${reply.code}]: ${reply.message}`, 'call');
+        }
+        addCall({ at: new Date().toISOString(), op, summary, durationMs: Date.now() - startedAt, ok: reply.ok, ...(reply.ok ? {} : { code: reply.code, message: reply.message }) });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(reply));
         return;
@@ -960,7 +1010,8 @@ export async function startSimulatorServer({
         'User-Agent': srcMeta.userAgent || DEFAULT_MEDIA_UA,
       };
       if (srcMeta.referer) upstreamHeaders.Referer = srcMeta.referer;
-      if (req.headers.range) upstreamHeaders.Range = req.headers.range;
+      // A playlist is rewritten, so a part of it is no use, and its ranges no longer fit: it is always asked for as a whole.
+      if (req.headers.range && !isHlsPlaylist(targetUrl.href)) upstreamHeaders.Range = req.headers.range;
       if (Array.isArray(srcMeta.cookies) && srcMeta.cookies.length > 0) {
         const cookiePairs = srcMeta.cookies
           .filter(c => targetUrl.hostname === c.domain.replace(/^\./, '') || targetUrl.hostname.endsWith('.' + c.domain.replace(/^\./, '')))
@@ -982,15 +1033,24 @@ export async function startSimulatorServer({
           ? fetchThroughMap(testOriginMap, targetUrl.href, init)
           : fetch(targetUrl.href, { ...init, redirect: 'follow' }).then(response => ({ response, url: response.url }));
         // A connection that could not be made gets a second try, as in a real player.
-        const { response: upstream, url: answeredUrl } = await load().catch(err => {
+        const ask = () => load().catch(err => {
           if (ac.signal.aborted) throw err;
           return load();
         });
-        const ct = upstream.headers.get('content-type') || '';
-        const finalUrl = answeredUrl || targetUrl.href;
+        const isPlaylist = ({ response, url }) =>
+          req.method === 'GET' && response.ok && isHlsPlaylist(url || targetUrl.href, response.headers.get('content-type') || '');
+        let answer = await ask();
+        if (upstreamHeaders.Range && answer.response.status === 206 && isPlaylist(answer)) {
+          // Only the answer shows that it is a playlist: its type, or the address it was redirected to.
+          delete upstreamHeaders.Range;
+          await answer.response.body?.cancel().catch(() => {});
+          answer = await ask();
+        }
+        const upstream = answer.response;
+        const finalUrl = answer.url || targetUrl.href;
         addMedia(targetUrl.href, startedAt, upstream.status);
 
-        if (req.method === 'GET' && isHlsPlaylist(finalUrl, ct)) {
+        if (isPlaylist(answer)) {
           const text = await upstream.text();
           const rewritten = rewriteHlsPlaylist(
             text,
@@ -998,7 +1058,7 @@ export async function startSimulatorServer({
             abs => `/proxy/media?token=${encodeURIComponent(apiToken)}&sid=${encodeURIComponent(sid)}&url=${encodeURIComponent(abs)}`
           );
           const buf = Buffer.from(rewritten, 'utf8');
-          res.writeHead(upstream.status, {
+          res.writeHead(200, {
             'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
             'Content-Length': String(buf.length),
             'Cache-Control': 'no-store',
@@ -1009,6 +1069,8 @@ export async function startSimulatorServer({
 
         const outHeaders = { 'Cache-Control': 'no-store' };
         for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+          // `fetch` has unpacked the body, so the size of the packed one would cut it off.
+          if (h === 'content-length' && upstream.headers.has('content-encoding')) continue;
           const v = upstream.headers.get(h);
           if (v) outHeaders[h] = v;
         }
@@ -1090,7 +1152,8 @@ export async function startSimulatorServer({
     apiToken,
     registerMediaSource,
     setNextLogin: value => { nextLogin = value; },
-    getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, simulatedPages, simulatedEmbeds, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
+    setTranslation: step => translation.set(step),
+    getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, blockedCalls, simulatedPages, simulatedEmbeds, simulatedTranslations, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
     async close() {
       clearTimeout(reloadTimer);
       try { watcher?.close(); } catch {}
@@ -1099,6 +1162,7 @@ export async function startSimulatorServer({
       }
       sseClients.clear();
       await embedResolver.dispose();
+      systemNet?.close();
       if (activeLogin) activeLogin.cancel();
       actOnPage('end');
       await challengeCoordinator.close();
@@ -1122,8 +1186,8 @@ function openBrowserUrl(url) {
   }
 }
 
-export async function startDevCommand({ dir, port = 0, dark = false, lang = undefined, open = false, size = undefined, testOriginMap = null }) {
-  const srv = await startSimulatorServer({ dir, port, dark, lang, size, testOriginMap, watchFiles: true, onWait: message => console.log(message) });
+export async function startDevCommand({ dir, port = 0, dark = false, lang = undefined, open = false, size = undefined, testOriginMap = null, net = 'node' }) {
+  const srv = await startSimulatorServer({ dir, port, dark, lang, size, testOriginMap, net, watchFiles: true, onWait: message => console.log(message) });
   console.log(`Tide Mini App Simulator`);
   console.log(`  Shell UI:   ${srv.shellOrigin}/`);
   console.log(`  App Origin: ${srv.appOrigin}/`);
@@ -1131,6 +1195,7 @@ export async function startDevCommand({ dir, port = 0, dark = false, lang = unde
     console.log(`  Mock data:  ${describeOriginMap(testOriginMap)}`);
     console.log('              with a temporary profile, without your logins. Pictures (<img>) are loaded by your browser, from the real site, except those of tide.image; tide.file is mapped too.');
   }
+  if (net === 'system') console.log('  Network:    the one of macOS, as on the phone, for tide.fetch');
   console.log(`Press Ctrl+C to stop.`);
 
   if (open) {

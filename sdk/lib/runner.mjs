@@ -27,7 +27,7 @@ function normalizeStep(raw) {
     throw new Error('Step must be an object.');
   }
   if (raw.action) return raw;
-  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login', 'page', 'embed']) {
+  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login', 'page', 'embed', 'translation']) {
     if (key in raw) {
       const { [key]: val, ...rest } = raw;
       if (val && typeof val === 'object' && !Array.isArray(val)) {
@@ -66,7 +66,7 @@ async function dispatchMouseTap(client, shellSessionId, x, y) {
 /** Wide enough for the phone beside the log, high enough for the phone and what Chrome takes from the height of a window. */
 const windowFor = size => `${Math.max(1280, size.width + 456)},${Math.max(1024, size.height + 200)}`;
 
-export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, lang = undefined, size = SCREEN_SIZES.default, profileDir = undefined, testOriginMap = null } = {}) {
+export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, lang = undefined, size = SCREEN_SIZES.default, profileDir = undefined, testOriginMap = null, net = 'node' } = {}) {
   if (!fs.existsSync(stepsFile)) {
     throw new Error(`Steps file not found: ${stepsFile}`);
   }
@@ -93,6 +93,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     profileDir,
     testOriginMap,
     size,
+    net,
   });
   const cdpErrors = [];
   let chrome = null;
@@ -401,6 +402,8 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
         } else if (step.action === 'login') {
           if (typeof step.value !== 'boolean') throw new Error('A login step is true or false: { "login": true }');
           srv.setNextLogin(step.value);
+        } else if (step.action === 'translation') {
+          srv.setTranslation(step);
         } else if (step.action === 'page') {
           if (step.value !== 'close') throw new Error('A page step closes the page: { "page": "close" }. tide.openPage opens it without asking the user.');
           const rect = await findInSession(shellSessionId, undefined, { selector: `[data-testid="page-${step.value}"]`, timeout: step.timeout ?? 10_000 });
@@ -471,6 +474,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     size: { width: size.width, height: size.height },
     // Not the real site: where the requests went instead.
     mocked: testOriginMap,
+    net,
     allowErrors,
     app: {
       id: state.manifest?.id || '',
@@ -483,8 +487,10 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     steps: stepResults,
     calls: state.calls,
     verificationCalls: state.verificationCalls,
+    blockedCalls: state.blockedCalls,
     simulatedPages: state.simulatedPages,
     simulatedEmbeds: state.simulatedEmbeds,
+    simulatedTranslations: state.simulatedTranslations,
     playerEvents: state.playerEvents,
     media: state.media,
     errors: pageErrors,
@@ -495,10 +501,15 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
 
   const screen = size === SCREEN_SIZES.default ? '' : `, ${size.width}×${size.height}`;
-  console.log(`Run [${report.theme}${screen}] ${ok ? 'PASSED' : 'FAILED'}${testOriginMap ? ' with mock data' : ''}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
+  console.log(`Run [${report.theme}${screen}] ${ok ? 'PASSED' : 'FAILED'}${testOriginMap ? ' with mock data' : ''}${net === 'system' ? ' through the network of macOS' : ''}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
   if (testOriginMap) console.log(`  Mock data: ${describeOriginMap(testOriginMap)}. This run says nothing about the real site.`);
+  if (state.blockedCalls) {
+    console.log(`  ${state.blockedCalls} fetch call(s) got a plain 403 or 503 from Cloudflare (\`blockedCalls\` in the report):`);
+    for (const message of new Set(state.logs.filter(l => l.category === 'call' && l.message.includes('through Cloudflare')).map(l => l.message))) console.log(`    ${message}`);
+  }
   if (state.simulatedPages) console.log(`  ${state.simulatedPages} page(s) of tide.openPage were simulated: no site was opened. Try them on the phone.`);
   if (state.simulatedEmbeds) console.log(`  ${state.simulatedEmbeds} page(s) of tide.embed were simulated: no site was opened. Whether \`content\` finds the right part shows only on the phone.`);
+  if (state.simulatedTranslations) console.log(`  ${state.simulatedTranslations} call(s) of tide.translate were simulated: texts are only marked, such as "[zh-Hans] …". Real translations show only on the phone.`);
   if (!ok) {
     for (const s of stepResults.filter(x => !x.ok)) {
       console.error(`  Step #${s.index + 1} (${s.action}) failed: ${s.error}`);
@@ -520,16 +531,16 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   return ok ? 0 : 1;
 }
 
-export async function runThemesCommand({ dir, stepsFile, outDir, themes = ['light'], lang = undefined, size = undefined, profileDir = undefined, testOriginMap = null } = {}) {
+export async function runThemesCommand({ dir, stepsFile, outDir, themes = ['light'], lang = undefined, size = undefined, profileDir = undefined, testOriginMap = null, net = 'node' } = {}) {
   if (themes.length === 1) {
-    return runStepsCommand({ dir, stepsFile, outDir, dark: themes[0] === 'dark', lang, size, profileDir, testOriginMap });
+    return runStepsCommand({ dir, stepsFile, outDir, dark: themes[0] === 'dark', lang, size, profileDir, testOriginMap, net });
   }
   fs.mkdirSync(outDir, { recursive: true });
   const results = {};
   let allOk = true;
   for (const theme of themes) {
     const subOut = path.join(outDir, theme);
-    const code = await runStepsCommand({ dir, stepsFile, outDir: subOut, dark: theme === 'dark', lang, size, profileDir, testOriginMap });
+    const code = await runStepsCommand({ dir, stepsFile, outDir: subOut, dark: theme === 'dark', lang, size, profileDir, testOriginMap, net });
     if (code !== 0) allOk = false;
     try {
       results[theme] = JSON.parse(fs.readFileSync(path.join(subOut, 'report.json'), 'utf8'));
@@ -538,6 +549,6 @@ export async function runThemesCommand({ dir, stepsFile, outDir, themes = ['ligh
     }
   }
   const combinedPath = path.join(outDir, 'report.json');
-  fs.writeFileSync(combinedPath, JSON.stringify({ ok: allOk, mocked: testOriginMap, ...results }, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(combinedPath, JSON.stringify({ ok: allOk, mocked: testOriginMap, net, ...results }, null, 2) + '\n', 'utf8');
   return allOk ? 0 : 1;
 }

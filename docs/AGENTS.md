@@ -22,6 +22,7 @@ All commands below assume the working directory is the mini app bundle folder co
    ```
    Look at every screenshot in the output folder (light and dark, and every language). Run it at least once with `--size narrow` (320 points: an iPhone set to larger text, or a small window on an iPad); `small`, `large` and `<width>x<height>` work too. The status bar and the safe area stay those of an iPhone without a home button in every size. Fix layout overlap, clipping, missing states, or contrast issues.
    If a site needs a login or human verification (`cf-mitigated: challenge`) during development, `tideapp run` (headless) cannot open a window and will fail with `verification` (or `tide.login` will return `false`). Ask the user to run `node sdk/bin/tideapp.mjs login my-app <url>` in a visible Chrome window once; the SDK keeps the cookies in `~/.tideapp/chrome` (`TIDEAPP_PROFILE` overrides it). Later `run` and `dev` sessions reuse a login. The pass of a human verification is not certain to work again: it expires, and many sites tie it to the browser that passed it, so they refuse `run`. `dev` then sends the requests from the Chrome window of the verification, which stays open until `dev` ends: leave it open. The message of the `verification` error says which case it is; if the site keeps refusing, test with mock data or on the phone (step 8). `dev` prints a line each time a check waits for the user: tell them to go to the Chrome window. If `login` says that Chrome runs without a window, stop the command it names first. Steps can pass although no data came: look at `N fetch call(s) returned verification` in the summary of `run` (`verificationCalls` in `report.json`).
+   **A plain 403**: when a site answers `tide.fetch` with 403 or 503 and `server: cloudflare` but without `cf-mitigated`, it may refuse only the simulator: Node's connections are not those of the phone. `run` says so and counts them (`blockedCalls` in `report.json`); the mini app gets the 403 as it is. On a Mac, add `--net system` to `run` or `dev`: `tide.fetch` then goes through the network of macOS, which is also what Tide uses on the phone. Everything else stays the same (hosts, redirects, cookies, limits), and `tide.image`, `tide.file` and videos still go through Node. If it is 403 there too, or you have no Mac, try the phone (step 8). Do not build a proxy or imitate a browser, and do not change a mini app that works on the phone.
    **Mock data**: for states the real site does not show on demand (an account with content, an empty list, a check for humans, a 429, an error), write a small server and give it to `run` or `dev`: `--map site.example=http://127.0.0.1:4000`. `docs/MOCK.md` has a complete one and the rules. It uses an empty profile of its own, never the user's logins. In `dev`, `<img>` still loads from the real site, except pictures of `tide.image`; `tide.file` is mapped. A run with `--map` says nothing about the real site (its summary says `with mock data`): also run without it, and tell the user which of the two you did.
 7. **Validate & package**:
    ```bash
@@ -60,6 +61,7 @@ Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in head
 - `login`: `{ "login": true }` (what the next `tide.login` answers; it is `false` without this step)
 - `page`: `{ "page": "close" }` (the user closes the page of `tide.openPage`). Open it with a real `tap` step. The site is never opened: a plain screen stands for it, and `simulatedPages` in `report.json` counts them. Say so when you report a test.
 - `embed`: `{ "embed": "tap" }` (a tap in the content of `tide.embed`, in the middle or at `"x"` and `"y"` from 0 to 1), `{ "embed": { "url": "https://site.example/2" } }` (the page went there by itself), `{ "embed": { "state": "page" } }` or `"failed"`, `{ "embed": { "overlay": true } }` or `false`. The site is never opened here either (`simulatedEmbeds`).
+- `translation`: `{ "translation": { "missing": ["ja"] } }` (languages that are not on the phone from now on; `[]` for none, as at the start), `{ "translation": { "prepare": false } }` (the user says no to the next `tide.prepareTranslation`; without it the language is there afterwards). Translations are only marked, `[zh-Hans] こんにちは`, never real (`simulatedTranslations`).
 
 `report.json` in the output folder lists the steps with their durations, `tide` calls, player events, the player's requests for video (`media`: status and time) and errors. Look there first when a video does not start.
 
@@ -69,7 +71,7 @@ Every method except `tide.t` and `tide.image` returns a `Promise` and rejects wi
 
 ```js
 // Runtime info (do not branch logic on platform except for diagnostics)
-tide.version;  // 9
+tide.version;  // 10
 tide.platform; // 'ios' | 'simulator'
 
 // Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
@@ -134,6 +136,98 @@ function unzipStored(buffer) {
 - `err.code === 'verification'`: call `tide.fetch` for the site of the file, then ask again. After `abort()`, check `signal.aborted` before you show an error.
 - Limits: 50 MB, no login, no upload. For text and JSON use `tide.fetch`.
 
+### Covers in pieces, encoded or scrambled
+Some sites send the covers of a list as parts of a file (`cover.b_0`, `cover.b_1`), encoded, or with the tiles mixed up, and their script makes a `blob:` picture of them. That address means nothing outside the site's page, and there is
+only one `tide.embed` at a time, so the cards need pictures of your own.
+
+1. **Look for an ordinary cover first**: `og:image` or JSON-LD of the detail page, the feed, the search suggestions, the mobile site, another size of the same picture. Often only the large ones are scrambled.
+2. **Find out what the site does**, with one cover in the browser: which requests, in which order, what happens to the bytes, where a key or the order of the tiles comes from (often the JSON of the list). Write that again as a small
+   function in `site.js`. The site's own script cannot run in a mini app.
+3. **Choose the call** by what the server sends:
+
+| The server sends | Use |
+|---|---|
+| a real picture (`content-type: image/…`) with its tiles mixed up | `tide.image` into an `Image`, `await img.decode()`, then draw it. A canvas can read it, 6 load at once |
+| parts or encoded bytes, and wants a `Referer` | `tide.file`: 2 at once |
+| parts or encoded bytes, and any page may ask | `tide.fetch` with `responseType: 'base64'`, up to 8 MB. Tide does not limit how many run at once, so you have to: 4 to 6. They cannot be cancelled |
+
+This loads only covers on or near the screen, a few at a time, and stops when they scroll away:
+```js
+const AT_ONCE = 2;                                 // covers, not parts: tide.file loads 2 parts at once anyway
+const WIDTH = 360;
+const jobs = new Map();                            // <img> → its job, as long as it is on the screen or close to it
+const paper = document.createElement('canvas');    // one for all: WebKit gives a page little memory for canvases
+let running = 0;
+
+const near = new IntersectionObserver(entries => {
+  for (const { target: img, isIntersecting } of entries) {
+    if (isIntersecting) { if (!jobs.has(img)) jobs.set(img, { stop: new AbortController() }); }
+    else { jobs.get(img)?.stop.abort(); jobs.delete(img); }      // scrolled away or removed
+  }
+  next();
+}, { rootMargin: '300px 0px' });
+
+function showCover(img, item) { img.item = item; near.observe(img); }
+
+function next() {
+  for (const [img, job] of jobs) {
+    if (running >= AT_ONCE) return;
+    if (job.started) continue;
+    job.started = true;
+    running++;
+    const { signal } = job.stop;
+    cover(img.item, signal)
+      .then(src => { if (!signal.aborted) img.src = src; }, () => { if (!signal.aborted) img.classList.add('failed'); })
+      .finally(() => {
+        running--;
+        if (!signal.aborted) { near.unobserve(img); jobs.delete(img); }
+        next();
+      });
+  }
+}
+
+async function cover(item, signal) {
+  const key = `cover:1:${item.id}`;                // another number when the way to join them changes
+  const kept = await tide.cache.get(key).catch(() => null);
+  if (kept) return kept.value;
+  const parts = await Promise.all(Site.coverParts(item).map(async url => {
+    const file = await tide.file(url, { referer: Site.home, signal });
+    if (file.status !== 200) throw new Error(`HTTP ${file.status}`);
+    return file.arrayBuffer();
+  }));
+  const bytes = await Site.joinCover(item, parts);               // yours: put in order, decode
+  const picture = await createImageBitmap(new Blob([bytes]));    // rejects if the result is no picture
+  const scale = Math.min(1, WIDTH / picture.width), at = n => Math.round(n * scale);
+  paper.width = at(picture.width);
+  paper.height = at(picture.height);
+  const g = paper.getContext('2d');
+  for (const { from, to, size: [w, h] } of Site.coverTiles(item, picture)) {      // one tile if nothing is scrambled
+    const [x, y] = to.map(at);
+    g.drawImage(picture, ...from, w, h, x, y, at(to[0] + w) - x, at(to[1] + h) - y);   // whole pixels: no seams
+  }
+  picture.close();
+  const src = paper.toDataURL('image/jpeg', .8);                 // nothing to revoke, and it can be kept
+  tide.cache.set(key, src).catch(() => {});
+  return src;
+}
+```
+```js
+// site.js: what differs from site to site. An example with AES-CBC and no tiles:
+async joinCover(item, parts) {
+  const key = await crypto.subtle.importKey('raw', item.key, 'AES-CBC', false, ['decrypt']);
+  return crypto.subtle.decrypt({ name: 'AES-CBC', iv: item.iv }, key, await new Blob(parts).arrayBuffer());
+},
+coverTiles: (item, picture) => [{ from: [0, 0], to: [0, 0], size: [picture.width, picture.height] }],
+```
+- **Draw the list at once** with titles and placeholders of a fixed `aspect-ratio`, then call `showCover` for each card. A cover that fails keeps its placeholder; it must not hold up the others or the list.
+- **Keep the small result, not the parts.** 360 pixels wide are about 20 to 60 KB as a `data:` address. `tide.cache` holds 20 MB for everything, and the oldest values go first: with many hundred covers use IndexedDB, which also stores a `Blob`.
+- **With `blob:` addresses** (`canvas.toBlob`, `URL.createObjectURL`), for example for large pictures: call `URL.revokeObjectURL` in the `load` and `error` events of the `<img>`, or every redraw of the list keeps another copy in memory. Never save such an address.
+- **Memory**: one canvas for all covers, `close()` for every `ImageBitmap`, and nothing at full size. Ask for `image/jpeg`: WebKit cannot write WebP and silently gives a much larger PNG.
+- **Decoding**: `crypto.subtle` has AES in CBC, CTR and GCM, but not ECB; `DecompressionStream` unpacks `gzip`, `deflate` and `deflate-raw`. Anything else has to be in the package.
+- **Test with `--map`** and a few saved parts, one of them missing. In the simulator covers start to load at the edge of the screen, on the phone 300 points before it.
+- **Change to the site's own page** when the way to join them changes with every visit, needs the site's own script or WebAssembly, or costs too much for a list: `tide.embed` with the site's whole list as `content` (one view, not one for each
+  card), or your own list with titles only and `tide.embed` for the reader. What the site shows only after a login or a purchase stays as it is there (section 6).
+
 ### `tide.t` and `i18n.json`
 `i18n.json` sits next to `tideapp.json`, with one flat list of texts per language. `default` holds every text and fills the gaps of the others:
 ```json
@@ -157,10 +251,35 @@ document.documentElement.lang = tide.locale;
 - Do not use `navigator.language`: it may differ from the language Tide is shown in.
 - Look at every language: `tideapp run … --lang zh-Hans` and `--lang en`; `tideapp dev` has a language menu.
 
+### `tide.translate` and `tide.prepareTranslation`
+Translates titles and texts of a site into the user's language, on the device. No capability, no key, no server.
+```js
+async function translated(items) {
+  if (typeof tide.translate !== 'function') return items;                         // an older Tide: show the original
+  const results = await tide.translate(items.map(item => item.title), { from: ['ja', 'en', 'zh-Hant'] }).catch(() => null);
+  if (!results) return items;
+  askButton.hidden = !results.some(result => result.status === 'missing');
+  askButton.dataset.from = results.find(result => result.status === 'missing')?.from ?? '';
+  return items.map((item, i) => ({ ...item, shown: results[i].text }));           // the original where there is no translation
+}
+askButton.addEventListener('click', async () => {
+  const ready = await tide.prepareTranslation({ from: askButton.dataset.from }).catch(() => false);   // the system asks the user
+  if (ready) redraw();
+});
+```
+- **Draw the original first**, then put the translations in: it can take seconds. Keep them in `tide.cache` with the language in the key, and do not ask again for what you have.
+- **One call for a screen**, not one for each title: at most 200 texts, 5,000 characters each, 50,000 in all. Calls wait for each other.
+- **Always give `from`** with the languages the site really has, the most frequent one first. Short titles cannot be told apart otherwise. Leave `ja` out for a site without Japanese: 東京 is then certainly Chinese.
+- `missing` is no error: show the original and one button, "Download Japanese for translation". Call `prepareTranslation` first in its tap handler, never by itself. `false` means not now: keep the button and do not ask again on your own. Several languages need a tap each.
+- **Traditional to simplified Chinese only changes the characters** (資訊 → 资讯, not 信息), needs no download and is there at once. Say nothing of "translation" for it.
+- Let the user see the original, for example with a switch or below the translation. Search and links use the original, never the translated text.
+- The simulator does not translate. Whether translations read well, and the download dialog, can only be seen on the phone: say so when you could not look.
+
 ### Showing a site's own page: which call
 | You want | Use |
 |---|---|
 | a list, a text or pictures you can get as data | `tide.fetch`, `tide.image`: your own screen is always the better one |
+| a list whose covers come in pieces, encoded or scrambled | your own list, and put the covers together: see "Covers in pieces" above |
 | only the main part of a page inside your screen, because it cannot be rebuilt (comic pages the site scrambles, a chart, a reader) | `tide.embed` |
 | a whole page, and back to the same place of the mini app (an article, a form, any link) | `tide.openPage` |
 | a whole page in the browser, to keep | `tide.openURL` |
@@ -311,8 +430,10 @@ await tide.player.close();
 
 - **Inline scripts or handlers**: `<script>...</script>` and `onclick="..."` are blocked by CSP. Put all JS in external files and bind events via `addEventListener`.
 - **CDN dependencies**: `script-src 'self'` and `connect-src 'self'` block external JS/CSS/fonts/fetch. Bundle everything locally (plain JS/CSS is fast and small).
+- **Giving up on a 403 of the simulator**: if the summary of `run` speaks of a plain 403 from Cloudflare, try `--net system` or the phone before you change the mini app.
 - **Undeclared hosts**: `tide.fetch` rejects any domain (and any redirect target) not listed in `tideapp.json` `hosts`. Declare parent domains (e.g. `example.com` covers `api.example.com`).
 - **Chrome-only APIs**: Simulator runs in Chrome, but the real app runs in **iOS 26 WebKit**. Avoid Chrome-only CSS/JS (e.g. `Navigation` API, WebUSB/WebSerial, `requestVideoFrameCallback` assumptions, non-standard regex edge cases).
+- **Covers that are no pictures**: an address like `cover.b_0`, a `blob:` address in the site's page, or a picture with its tiles mixed up. See "Covers in pieces" in section 2; do not put a `tide.embed` in every card.
 - **403 for pictures**: the site wants a `Referer`. `referrerpolicy` cannot give one and `tide.fetch` drops the header: use `tide.image`, and `tide.file` for anything that is no picture.
 - **`http:` image URLs**: `tide.fetch` requires HTTPS on port 443. For `<img>` tags in web content, Tide allows plain `http:` pictures, though `https:` is preferred when available for reliability and privacy.
 - **Caching signed video URLs**: Never persist `url`/`embed` stream addresses in `localStorage`. Tokens expire; fetch fresh in `source(index)`.
@@ -321,6 +442,5 @@ await tide.player.close();
 ## 6. Hard Limits (Do Not Build)
 
 - **No DRM or paywall circumvention**: Do not bypass login walls, paid subscriptions, Widevine/FairPlay DRM, or geo/access controls.
-- **No cracking signatures or tokens**: Do not reverse-engineer obfuscated crypto keys, anti-bot challenges, or private signing algorithms.
 - **No password collection**: Never prompt for, store, or transmit user account credentials.
 - **No ads or tracking**: No third-party analytics, ad SDKs, telemetry beacons, or hidden requests.

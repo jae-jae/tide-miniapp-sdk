@@ -124,8 +124,8 @@ Every function except `tide.t` and `tide.image` returns a Promise. A failure rej
 `bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, the capability is not declared, or the user has not just tapped), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ### `tide.version`, `tide.platform`
-`9`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
-An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.embed === 'function'` (since `7`; `fill` and `whole` since `8`, `overlay` since `9`; an older one leaves them out), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
+`10`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.translate === 'function'` (since `10`, with `prepareTranslation`), `typeof tide.embed === 'function'` (since `7`; `fill` and `whole` since `8`, `overlay` since `9`; an older one leaves them out), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
 
 ### `tide.t(key, values?)` → string, `tide.locale`
 The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
@@ -205,6 +205,43 @@ const zip = await new Blob(parts).arrayBuffer();
 - Tide keeps files on the device for as long as the site's cache headers allow, apart from the pictures: up to 200 MB per mini app, single ones up to about 10 MB. They are for this mini app only, count as
   its cache, and go when the user clears it or removes the mini app; `tide.cache.clear()` leaves them. The simulator keeps none. Keep what has to stay in IndexedDB.
 - There is no unpacking: read the ZIP yourself.
+
+### `tide.translate(texts, { to?, from? })` → `[{ text, from, status }]`
+Translates on the device with Apple's translation. It never asks the user anything and sends nothing to a server of Tide or of the mini app. Needs no capability.
+```js
+const texts = items.map(item => item.title);
+if (typeof tide.translate === 'function') {
+  const results = await tide.translate(texts, { from: ['ja', 'en', 'zh-Hant'] });   // to: the language of Tide
+  results.forEach((result, i) => { items[i].shown = result.text; });
+  downloadButton.hidden = !results.some(result => result.status === 'missing');
+}
+```
+- One result for each text, in the same order. `text` is always there to be shown: the translation, or else the text as it was. `from` is the language it is in (`ja`, `en`, `zh-Hant`, …; no region), or `null`. `status`:
+  - `translated`: `text` is the translation.
+  - `same`: it is in the language of `to` already.
+  - `missing`: Tide could translate it, but the language is not on this device yet. Offer a button that calls `tide.prepareTranslation({ from: result.from, to })`. Other languages in the same call are translated all the same.
+  - `unknown`: nobody can tell the language (`from` is `null`: numbers, symbols, a word or two), or there is no translation between the two (`from` says which).
+- `to`: a language such as `zh-Hans` or `en`; default `tide.locale`.
+- `from`: the languages the texts may be in, at most 20. **Give it whenever you can**: a title of a few characters can be in several languages, and a text in none of these is `unknown`. On doubt, the one named first
+  counts. Kana means Japanese and hangul Korean.
+- **Traditional to simplified Chinese changes the characters, not the words**: 資訊 becomes 资讯, not 信息. Apple has no translation for it; Tide does it itself, without a download. The language is decided first, so that Japanese
+  such as 僕達 is not turned into Chinese characters. A Japanese title without any kana can still be taken for Chinese, or the other way round: leave `ja` out of `from` if the site has no Japanese.
+  From simplified to traditional Chinese there is nothing (`unknown`).
+- At most 200 texts, 5,000 characters each and 50,000 in all (`too_large`; characters as `length` counts them). One call runs at a time and up to 10 more wait for it, in order; beyond that `limit`. Put the texts of a screen into one call, and keep results in `tide.cache`.
+- Rejects with `bad_request` for wrong arguments, `cancelled` when the page is closed or loaded again meanwhile, and `internal` when Apple's translation fails altogether. A mini app that is kept in memory gets its answer.
+- In the simulator a translation is the text with a mark, `[zh-Hans] こんにちは`, always the same; only traditional to simplified Chinese is real. Languages are told apart more roughly there.
+
+### `tide.prepareTranslation({ from, to? })` → `boolean`
+Has the user download a language for `tide.translate`, in the system's own dialog. One language in, one out: `{ from: 'ja', to: 'zh-Hans' }`; `to` is `tide.locale` by default.
+```js
+downloadButton.addEventListener('click', async () => {
+  if (await tide.prepareTranslation({ from: 'ja' })) translateAgain();
+});
+```
+- Works only right after a tap (`denied` otherwise), one tap for each call.
+- `true` when the language is there, at once and without a dialog if it was there before. `false` when the user said no, or the download is not done yet: then keep the button.
+- Rejects with `bad_request` (no such language, or no translation between the two), `limit` (the dialog, a page, a login or a check is open), `cancelled` (the mini app was closed, sent to the background or loaded again meanwhile) or `internal`.
+- The languages belong to the system: all apps share them, and the user removes them in Settings.
 
 ### `tide.openURL(url)`
 Opens an http(s) page in a browser tab; in private browsing, in a private one. The mini app goes to the background and stays in memory for a while. Works only right after a tap (`denied` otherwise), and not while a page of `tide.openPage` is open (`limit`).
@@ -325,7 +362,7 @@ await tide.player.close();
 ## Host protocol (for the two implementations, not for mini apps)
 
 Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ list, title, titles, index, position }`, `player.go` `{ index }`, `player.close`, `log` `{ level, message }`,
-`login` `{ url, until? }` → boolean, `openPage` `{ url }` → `true`, `embed.open` `{ id, url, content, hide?, background?, fill?, whole?, overlay?, frame }`, `embed.load` `{ id, url }`, `embed.frame` `{ id, frame }`, `embed.close` `{ id }`, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
+`login` `{ url, until? }` → boolean, `openPage` `{ url }` → `true`, `translate` `{ texts, to, from }` → `[{ text, from, status }]`, `prepareTranslation` `{ from, to }` → boolean, `embed.open` `{ id, url, content, hide?, background?, fill?, whole?, overlay?, frame }`, `embed.load` `{ id, url }`, `embed.frame` `{ id, frame }`, `embed.close` `{ id }`, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
 `image.stop` `{ addresses }`: no `<img>` shows these pictures any more. WebKit would go on loading them, so the host ends the requests; Chrome does it by itself.
 `tide.image` gives `/__tide__/image?url=…&referer=…`, both percent-encoded. The host answers it with GET, for pages of the mini app only, and trusts nothing in it.
 `tide.file` reads `/__tide__/file?url=…&referer=…` the same way, with the header `X-Tide-File: 1`. Without it the host answers 403 and asks no site: no tag, `import`, worker or link can send a header, and WebKit
@@ -344,4 +381,6 @@ closed it, calls to that site fail with `verification` for 3 s without showing i
 is a tab of the browser that is not in the list of tabs: no `tide`, no `tide-app:` addresses. Neither its address nor its title is logged or answered.
 `embed`: `frame` is `[x, y, width, height]` in points of the mini app's window, all 0 while the element is not visible. `id` is new for every view; the host ignores calls with an old one, and the API events with one.
 The content is singled out by a style sheet in a script world of its own, built through `selectorText`, so an option can only ever be a selector or a colour. The log names the site, never the address.
+`translate`: the script sends one call after another, and the host answers a second one with `limit`. It checks the limits itself. The log names languages and numbers, never a text.
+Languages are told apart by the writing first, then by Apple's recognizer; each language is translated on its own, 48 texts or 9,000 characters at a time. `prepareTranslation` checks the tap as `openPage` does.
 Without `login`, and with `credentials: 'omit'`, only the cookies of the check itself (`cf_clearance`, `__cf_bm`, `_cfuvid`) are sent.

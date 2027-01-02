@@ -249,9 +249,20 @@ function untilAborted(signal, promise) {
 }
 
 /**
+ * Whether Cloudflare refused a request without asking for a check. The site itself may have said no, but often it is only the client:
+ * some sites refuse the connections of Node and answer the phone.
+ */
+export function isPlainBlock(status, headers) {
+  if (status !== 403 && status !== 503) return false;
+  const all = sanitizeResponseHeaders(headers);
+  return String(all.server ?? '').toLowerCase().includes('cloudflare') && !all['cf-mitigated'];
+}
+
+/**
  * Executes a `tide.fetch` call following every rule in MiniApps/SPEC.md.
  * `testOriginMap` (`--map`, see origin-map.mjs) sends requests to a local server AFTER all spec policy checks have been enforced on
- * the logical URL. `mocked` says that the profile is a temporary one, where `tideapp login` changes nothing.
+ * the logical URL. `mocked` says that the profile is a temporary one, where `tideapp login` changes nothing. `fetchImpl` sends one request
+ * and must not follow redirects. `onPlainBlock` hears of answers as in `isPlainBlock`: `{ host, status }`; the mini app gets them unchanged.
  */
 export async function executeTideFetch(options, manifest, internal = {}) {
   const allowedHosts = Array.isArray(manifest?.hosts) ? manifest.hosts : [];
@@ -374,12 +385,15 @@ export async function executeTideFetch(options, manifest, internal = {}) {
     }
   };
 
-  const reply = (status, address, rawHeaders, rawBytes) => ({
-    status,
-    url: address.href,
-    headers: sanitizeResponseHeaders(rawHeaders),
-    ...(responseType === 'base64' ? { base64: rawBytes.toString('base64') } : { text: rawBytes.toString('utf8') }),
-  });
+  const reply = (status, address, rawHeaders, rawBytes) => {
+    if (isPlainBlock(status, rawHeaders)) internal.onPlainBlock?.({ host: address.hostname, status });
+    return {
+      status,
+      url: address.href,
+      headers: sanitizeResponseHeaders(rawHeaders),
+      ...(responseType === 'base64' ? { base64: rawBytes.toString('base64') } : { text: rawBytes.toString('utf8') }),
+    };
+  };
 
   /** Sends the request from the page in which the user passed the check. */
   const sendFromPage = async page => {

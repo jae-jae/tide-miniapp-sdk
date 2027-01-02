@@ -316,16 +316,46 @@
   }
 
   // The host looks for a tap by itself. This only says so sooner, and the same everywhere.
+  const needsTap = name => {
+    if (!window.navigator.userActivation?.isActive) throw new TideError('denied', `tide.${name} works only right after the user has tapped something.`);
+  };
   const tapped = (name, url) => {
     const page = { url: address(url) };
     if (!/^https?:/.test(page.url)) bad(`${name}: only http and https addresses can be opened.`);
-    if (!window.navigator.userActivation?.isActive) throw new TideError('denied', `tide.${name} works only right after the user has tapped something.`);
+    needsTap(name);
     return page;
+  };
+
+  // ----- translation: one call at a time, in the order they came. The host refuses a second one -----
+  const language = (value, name) => {
+    try { if (/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(value)) return Intl.getCanonicalLocales(value)[0]; } catch { /* below */ }
+    return bad(`${name} must be a language such as "ja" or "zh-Hans".`);
+  };
+  let lastTranslation = Promise.resolve(), translations = 0;
+  const translate = async (texts, options) => {
+    if (!Array.isArray(texts) || !texts.every(text => typeof text === 'string')) bad('translate needs an array of texts.');
+    const from = options?.from ?? [];
+    if (!Array.isArray(from) || from.length > 20) bad('translate: from must be an array of at most 20 languages.');
+    const data = { texts: [...texts], to: language(options?.to ?? host.locale, 'translate: to'), from: from.map(one => language(one, 'translate: from')) };
+    if (texts.length > 200) throw new TideError('too_large', `translate takes at most 200 texts at once, not ${texts.length}.`);
+    if (texts.some(text => text.length > 5000)) throw new TideError('too_large', 'translate takes at most 5,000 characters per text.');
+    if (texts.reduce((sum, text) => sum + text.length, 0) > 50_000) throw new TideError('too_large', 'translate takes at most 50,000 characters at once.');
+    if (!texts.length) return [];
+    if (translations > 10) throw new TideError('limit', 'Too many calls of translate are waiting. Put more texts into one.');
+    translations += 1;
+    const mine = lastTranslation.then(() => call('translate', data));
+    lastTranslation = mine.catch(() => {});
+    try { return await mine; } finally { translations -= 1; }
+  };
+  const prepareTranslation = async options => {
+    const data = { from: language(options?.from, 'prepareTranslation: from'), to: language(options?.to ?? host.locale, 'prepareTranslation: to') };
+    needsTap('prepareTranslation');
+    return call('prepareTranslation', data);
   };
 
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 9,
+    version: 10,
     platform: host.platform,
     locale: host.locale,
     t,
@@ -336,6 +366,8 @@
     openURL: async url => call('openURL', tapped('openURL', url)),
     openPage: async url => call('openPage', tapped('openPage', url)),
     embed,
+    translate,
+    prepareTranslation,
     login: async (url, options) => call('login', { url: address(url), ...(options?.until ? { until: address(options.until) } : {}) }),
     cache,
     app,

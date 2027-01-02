@@ -1,6 +1,6 @@
 {
   "name": "tide-miniapp-sdk",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "private": true,
   "description": "Desktop SDK, validator, packager, simulator and test runner for Tide mini apps",
   "type": "module",

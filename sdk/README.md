@@ -78,6 +78,23 @@ node sdk/bin/tideapp.mjs run ./my-app --steps ./mock-steps.json --out /tmp/out -
 
 Repeat it for more sites. The mini app sees no difference and needs the same `hosts`. A new, empty profile is used and deleted afterwards, whatever `TIDEAPP_PROFILE` says, so the mock server never sees or changes your logins. In `dev`, pictures (`<img>`) still come from the real site, as your own browser loads them, except those of `tide.image`; `tide.file` is mapped too. The rules, and a complete mock server with a login, a check for humans and a 429, are in [docs/MOCK.md](../docs/MOCK.md).
 
+## The network of macOS (`--net system`)
+
+Some sites answer the simulator with a plain 403 and the phone normally: their protection (often Cloudflare) does not like the connections of Node. Such an answer has the status 403 or 503 and `server: cloudflare`, and no `cf-mitigated`, so there is no check to pass. `dev` and `run` say so in the log, and `run` counts them (`blockedCalls` in `report.json`). The mini app gets the answer as it came.
+
+On a Mac, `dev` and `run` can send `tide.fetch` through the network of the system (URLSession), which is also what Tide uses on the phone:
+
+```bash
+node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/out --net system
+```
+
+- It is off by default, and ends with an error on other systems. It needs nothing but macOS, no Xcode.
+- It imitates nothing and passes no check. If a site refuses it too, look at the phone (`push`).
+- A site may refuse the address of your network as well, whatever the client. With a proxy or VPN that changes its exit, the same request can get 200 once and 403 the next time.
+- `hosts`, every redirect, cookies, the timeout and the 8 MB are checked by the simulator as always: the system gets one request at a time and never follows a redirect. The cookies, the cache and the passwords of macOS are not used. Its proxy settings are.
+- Only `tide.fetch`. `tide.image`, `tide.file`, videos and `login` go on as before. Each request takes about 0.1 s longer.
+- With `--map`, the requests to your server go the same way. `net` in `report.json` says which network a run used.
+
 ## Log in or pass a check (`login`)
 
 Opens a visible Chrome window to log in to a site or to pass its check for humans. Closing its tab, or pressing Enter in the terminal, ends the command. The cookies are kept in a profile of its own, `~/.tideapp/chrome` (`TIDEAPP_PROFILE` changes it), which only your account can read.
@@ -123,6 +140,9 @@ node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/out
 | `login` | `{ "login": true }` (what the next `tide.login` answers; `false` without it) |
 | `page` | `{ "page": "close" }` (the user closes the page of `tide.openPage`) |
 | `embed` | `{ "embed": "tap" }` (with `"x"` and `"y"` from 0 to 1 for another place than the middle), `{ "embed": { "url": "https://site.example/2" } }`, `{ "embed": { "state": "page" } }` (also `failed`, `ready`): what happens in the page of `tide.embed` |
+| `translation` | `{ "translation": { "missing": ["ja"] } }` (languages that are not on the phone; `[]` for none), `{ "translation": { "prepare": false } }` (the user says no to the next `tide.prepareTranslation`) |
+
+`tide.translate` is simulated too: a text comes back with a mark, `[zh-Hans] こんにちは`, always the same. Only traditional to simplified Chinese is real. The summary says how many calls (`simulatedTranslations`).
 
 Pages of `tide.openPage` and `tide.embed` are only simulated, in `dev` and in `run`: a plain screen under the bar, or a striped area at the place of the element, stands for the site, which gets no request. The summary says how many (`simulatedPages` and `simulatedEmbeds` in `report.json`). Nothing in such a run tells how the site's page looks or behaves in Tide.
 

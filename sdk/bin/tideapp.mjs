@@ -6,6 +6,7 @@ import { packPackage } from '../lib/pack.mjs';
 import { buildFeed } from '../lib/feed.mjs';
 import { parseOriginMap } from '../lib/origin-map.mjs';
 import { parseScreenSize } from '../lib/screen-size.mjs';
+import { parseNet } from '../lib/system-fetch.mjs';
 import { scaffoldApp } from '../lib/templates.mjs';
 
 function printHelp() {
@@ -17,11 +18,11 @@ Usage:
   tideapp pack <dir> [-o file.tideapp]        Validate and package into a .tideapp ZIP
   tideapp feed <dir|file.tideapp…> --name <name> -o <outDir>
                                               Package several mini apps and write the subscription list
-  tideapp dev <dir> [--port N] [--dark] [--lang <language>] [--size <size>] [--map <site>=<server>] [--open]
-                                              Start simulator dev server
+  tideapp dev <dir> [--port N] [--dark] [--lang <language>] [--size <size>] [--map <site>=<server>]
+              [--net system] [--open]         Start simulator dev server
   tideapp login <dir> <url> [--until <url>]   Open visible Chrome with SDK profile for login or site check
   tideapp run <dir> --steps <file> --out <dir> [--light|--dark|--both] [--lang <language>]
-              [--size <size>] [--map <site>=<server>]
+              [--size <size>] [--map <site>=<server>] [--net system]
                                               Run automated steps in headless Chrome
   tideapp push <dir|file.tideapp> --to <address> [--watch] [--log <seconds>]
                                               Install and open it on a phone in dev mode, then print its log
@@ -32,6 +33,8 @@ Usage:
   --size is narrow (320x693), small (375x667), default (402x874), large (440x956) or any <width>x<height>
   --map answers a site and its subdomains from a server on this computer, such as site.example=http://127.0.0.1:4000;
   repeat it for more sites. It takes a temporary profile without your logins. See docs/MOCK.md
+  --net system (macOS only, off by default) sends tide.fetch through the network of macOS, as Tide does on the phone: for sites that
+  answer the simulator with a plain 403 and the phone normally. hosts, redirects, cookies and limits stay the same
 `);
 }
 
@@ -117,8 +120,8 @@ async function main() {
 
   let simulated = {};
   try {
-    if ((flags.map || flags.size !== undefined) && cmd !== 'dev' && cmd !== 'run') throw new Error('--map and --size only work with dev and run.');
-    simulated = { testOriginMap: parseOriginMap(flags.map), size: parseScreenSize(flags.size) };
+    if ((flags.map || flags.size !== undefined || flags.net !== undefined) && cmd !== 'dev' && cmd !== 'run') throw new Error('--map, --size and --net only work with dev and run.');
+    simulated = { testOriginMap: parseOriginMap(flags.map), size: parseScreenSize(flags.size), net: parseNet(flags.net) };
   } catch (err) {
     console.error(`Error: ${err.message}`);
     process.exit(2);
@@ -214,7 +217,7 @@ async function main() {
   if (cmd === 'dev') {
     const dir = positionals[0];
     if (!dir) {
-      console.error('Usage: tideapp dev <dir> [--port <port>] [--dark] [--size <size>] [--map <site>=<server>] [--open]');
+      console.error('Usage: tideapp dev <dir> [--port <port>] [--dark] [--size <size>] [--map <site>=<server>] [--net system] [--open]');
       process.exit(2);
     }
     const { startDevCommand } = await import('../lib/dev-server.mjs');
@@ -253,7 +256,7 @@ async function main() {
     const stepsFile = typeof flags.steps === 'string' ? flags.steps : '';
     const outDir = typeof flags.out === 'string' ? flags.out : '';
     if (!dir || !stepsFile || !outDir) {
-      console.error('Usage: tideapp run <dir> --steps <steps.json> --out <outDir> [--dark] [--size <size>] [--map <site>=<server>]');
+      console.error('Usage: tideapp run <dir> --steps <steps.json> --out <outDir> [--dark] [--size <size>] [--map <site>=<server>] [--net system]');
       process.exit(2);
     }
     const { runThemesCommand } = await import('../lib/runner.mjs');
