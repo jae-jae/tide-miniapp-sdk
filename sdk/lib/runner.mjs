@@ -4,6 +4,8 @@ import { launchHeadlessChrome } from './chrome.mjs';
 import { startSimulatorServer } from './dev-server.mjs';
 import { chromeArgsFor, describeOriginMap, routeChrome } from './origin-map.mjs';
 import { SCREEN_SIZES } from './screen-size.mjs';
+import { summarizeImages } from './images-report.mjs';
+import { checkSteps, matchesWhen } from './steps.mjs';
 
 const KEY_DEFS = {
   Enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
@@ -20,23 +22,6 @@ const KEY_DEFS = {
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function normalizeStep(raw) {
-  if (!raw || typeof raw !== 'object') {
-    throw new Error('Step must be an object.');
-  }
-  if (raw.action) return raw;
-  for (const key of ['tap', 'type', 'press', 'scroll', 'wait', 'screenshot', 'eval', 'expect', 'player', 'resume', 'login', 'page', 'embed', 'translation']) {
-    if (key in raw) {
-      const { [key]: val, ...rest } = raw;
-      if (val && typeof val === 'object' && !Array.isArray(val)) {
-        return { ...rest, action: key, ...val };
-      }
-      return { ...rest, action: key, value: val };
-    }
-  }
-  throw new Error(`Unknown step format: ${JSON.stringify(raw)}`);
 }
 
 async function evalInSession(client, sessionId, expression, contextId = undefined) {
@@ -70,13 +55,11 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   if (!fs.existsSync(stepsFile)) {
     throw new Error(`Steps file not found: ${stepsFile}`);
   }
-  const parsedSteps = JSON.parse(fs.readFileSync(stepsFile, 'utf8'));
-  const allowErrors = !Array.isArray(parsedSteps) && Boolean(parsedSteps?.allowErrors);
-  const rawSteps = Array.isArray(parsedSteps) ? parsedSteps : parsedSteps?.steps;
-  if (!Array.isArray(rawSteps)) {
-    throw new Error('steps.json must be an array or { "steps": [...] }.');
+  const checkedSteps = checkSteps(fs.readFileSync(stepsFile));
+  if (!checkedSteps.ok) {
+    throw new Error(checkedSteps.errors.map(e => e.message).join('\n'));
   }
-  const steps = rawSteps.map(normalizeStep);
+  const { allowErrors, steps } = checkedSteps;
 
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -108,6 +91,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
 
   const stepResults = [];
   let allStepsPassed = true;
+  let images = { total: 0, loaded: 0, pending: 0, failed: 0, failures: [] };
 
   try {
     chrome = await launchHeadlessChrome({ windowSize: windowFor(size), extraArgs: chromeArgsFor(testOriginMap) });
@@ -250,6 +234,17 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     for (let i = 0; i < steps.length; i++) {
       if (aborted) throw new Error('Aborted by signal');
       const step = steps[i];
+      if (step.when) {
+        const cond = matchesWhen(step.when, {
+          lang: srv.getState().locale,
+          theme: dark ? 'dark' : 'light',
+          size,
+        });
+        if (!cond.matched) {
+          stepResults.push({ index: i, action: step.action, ok: true, skipped: true, reason: cond.reason, durationMs: 0 });
+          continue;
+        }
+      }
       const stepStart = Date.now();
       const record = { index: i, action: step.action, ok: true };
 
@@ -402,6 +397,9 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
         } else if (step.action === 'login') {
           if (typeof step.value !== 'boolean') throw new Error('A login step is true or false: { "login": true }');
           srv.setNextLogin(step.value);
+        } else if (step.action === 'saveImage') {
+          if (typeof step.value !== 'boolean') throw new Error('A saveImage step is true or false: { "saveImage": true }');
+          srv.setSaveImage(step.value);
         } else if (step.action === 'translation') {
           srv.setTranslation(step);
         } else if (step.action === 'page') {
@@ -443,6 +441,17 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
 
       record.durationMs = Date.now() - stepStart;
       stepResults.push(record);
+    }
+
+    if (appSessionId && !aborted) {
+      const imgRecords = await evalApp(`(() => [...document.querySelectorAll('img')].map(img => ({
+        src: img.currentSrc || img.getAttribute('src') || '',
+        complete: img.complete,
+        naturalWidth: img.naturalWidth,
+      })))()`).catch(() => null);
+      if (Array.isArray(imgRecords)) {
+        images = summarizeImages(imgRecords, srv.appOrigin);
+      }
     }
 
     attachListener();
@@ -491,8 +500,10 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
     simulatedPages: state.simulatedPages,
     simulatedEmbeds: state.simulatedEmbeds,
     simulatedTranslations: state.simulatedTranslations,
+    simulatedSavedImages: state.simulatedSavedImages,
     playerEvents: state.playerEvents,
     media: state.media,
+    images,
     errors: pageErrors,
     logs: state.logs,
   };
@@ -500,8 +511,19 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   const reportPath = path.join(outDir, 'report.json');
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
 
+  const skippedCount = stepResults.filter(s => s.skipped).length;
+  const passedCount = stepResults.filter(s => s.ok && !s.skipped).length;
+  const stepSummary = skippedCount > 0
+    ? `${passedCount}/${steps.length} steps (${skippedCount} skipped)`
+    : `${passedCount}/${steps.length} steps`;
   const screen = size === SCREEN_SIZES.default ? '' : `, ${size.width}×${size.height}`;
-  console.log(`Run [${report.theme}${screen}] ${ok ? 'PASSED' : 'FAILED'}${testOriginMap ? ' with mock data' : ''}${net === 'system' ? ' through the network of macOS' : ''}: ${stepResults.filter(s => s.ok).length}/${steps.length} steps, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
+  console.log(`Run [${report.theme}${screen}] ${ok ? 'PASSED' : 'FAILED'}${testOriginMap ? ' with mock data' : ''}${net === 'system' ? ' through the network of macOS' : ''}: ${stepSummary}, ${pageErrors.length} error(s)${allowErrors ? ' (allowErrors)' : ''}, ${state.verificationCalls} fetch call(s) returned verification. Report: ${reportPath}`);
+  if (images.failed > 0 || images.pending > 0) {
+    const sample = images.failures.length > 0
+      ? ` (${images.failures.slice(0, 3).map(f => `${f.host}${f.path}`).join(', ')})`
+      : '';
+    console.log(`  Images: ${images.loaded}/${images.total} loaded, ${images.pending} pending, ${images.failed} failed${sample}`);
+  }
   if (testOriginMap) console.log(`  Mock data: ${describeOriginMap(testOriginMap)}. This run says nothing about the real site.`);
   if (state.blockedCalls) {
     console.log(`  ${state.blockedCalls} fetch call(s) got a plain 403 or 503 from Cloudflare (\`blockedCalls\` in the report):`);
@@ -510,6 +532,7 @@ export async function runStepsCommand({ dir, stepsFile, outDir, dark = false, la
   if (state.simulatedPages) console.log(`  ${state.simulatedPages} page(s) of tide.openPage were simulated: no site was opened. Try them on the phone.`);
   if (state.simulatedEmbeds) console.log(`  ${state.simulatedEmbeds} page(s) of tide.embed were simulated: no site was opened. Whether \`content\` finds the right part shows only on the phone.`);
   if (state.simulatedTranslations) console.log(`  ${state.simulatedTranslations} call(s) of tide.translate were simulated: texts are only marked, such as "[zh-Hans] …". Real translations show only on the phone.`);
+  if (state.simulatedSavedImages) console.log(`  ${state.simulatedSavedImages} image(s) of tide.saveImage were simulated: verified download, not written to Photos.`);
   if (!ok) {
     for (const s of stepResults.filter(x => !x.ok)) {
       console.error(`  Step #${s.index + 1} (${s.action}) failed: ${s.error}`);

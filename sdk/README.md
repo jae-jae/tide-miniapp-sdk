@@ -14,7 +14,7 @@ node sdk/bin/tideapp.mjs new ./my-app --id com.example.myapp --name "My App"
 
 ## Check (`check`)
 
-Checks a folder or a `.tideapp` file against every rule of `SPEC.md`: manifest fields, size and number of files, safe paths, the icon, inline scripts and handlers, remote styles and `eval`, unknown fields, `i18n.json` and missing translations, texts that do not exist, `tide.fetch`, `tide.image`, `tide.file` and `tide.embed` to sites that are not declared, a missing `login` or `page` capability. Exits with an error code when there are errors.
+Checks a folder or a `.tideapp` file against every rule of `SPEC.md`: manifest fields, size and number of files, safe paths, the icon, inline scripts and handlers, remote styles and `eval`, unknown fields, `i18n.json` and missing translations, texts that do not exist, `tide.fetch`, `tide.image`, `tide.file`, `tide.saveImage` and `tide.embed` to sites that are not declared, a missing `login` or `page` capability, and `steps.json` syntax and `when` conditions. Exits with an error code when there are errors.
 
 ```bash
 node sdk/bin/tideapp.mjs check ./my-app
@@ -35,9 +35,10 @@ Packs several mini apps (folders, `.tideapp` files, or a folder that holds them)
 
 ```bash
 node sdk/bin/tideapp.mjs feed ./app-one ./app-two --name "My Mini Apps" -o ./site
+node sdk/bin/tideapp.mjs feed ./app-one ./app-two --name "My Mini Apps" -o ./site --keep-existing
 ```
 
-Names from `i18n.json` go into the list in every language. Run it again to update: it keeps the name, and warns when files changed without a new version or when a mini app of the last run is missing. The format is in `SPEC.md`, "Subscription".
+Names from `i18n.json` go into the list in every language. Run it again to update: it keeps the name, and warns when files changed without a new version or when a mini app of the last run is missing. With `--keep-existing`, any `<id>-<version>.tideapp` that already exists in `-o` is validated and reused without repacking (preserving its exact bytes and `sha256`), while still warning if the app's source files differ from the kept package. The format is in `SPEC.md`, "Subscription".
 
 ## Simulator (`dev`)
 
@@ -141,6 +142,12 @@ node sdk/bin/tideapp.mjs run ./my-app --steps ./my-app/steps.json --out /tmp/out
 | `page` | `{ "page": "close" }` (the user closes the page of `tide.openPage`) |
 | `embed` | `{ "embed": "tap" }` (with `"x"` and `"y"` from 0 to 1 for another place than the middle), `{ "embed": { "url": "https://site.example/2" } }`, `{ "embed": { "state": "page" } }` (also `failed`, `ready`): what happens in the page of `tide.embed` |
 | `translation` | `{ "translation": { "missing": ["ja"] } }` (languages that are not on the phone; `[]` for none), `{ "translation": { "prepare": false } }` (the user says no to the next `tide.prepareTranslation`) |
+| `saveImage` | `{ "saveImage": true }` or `{ "saveImage": false }` (whether the next `tide.saveImage` is allowed to write to Photos; default `true`) |
+| `when` | optional condition on any step: `{ "when": { "lang": "zh-Hans", "theme": "dark", "size": "narrow" }, ... }`; `lang` uses case-insensitive prefix matching (`"zh"` matches `"zh-Hans"`), each key takes a string or array, and unmatched steps are marked `skipped` |
+
+`report.json` also includes an `images` summary (`total`, `loaded`, `pending`, `failed`, and sanitized `failures` with host/path only) so slow or blocked thumbnails stand out without failing the run.
+
+`tide.saveImage` verifies the download, hosts, redirects, content type and 50 MB limit against the site (or `--map`), then simulates writing to Photos without touching the computer's photo library (`simulatedSavedImages` in `report.json`).
 
 `tide.translate` is simulated too: a text comes back with a mark, `[zh-Hans] こんにちは`, always the same. Only traditional to simplified Chinese is real. The summary says how many calls (`simulatedTranslations`).
 

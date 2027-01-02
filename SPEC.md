@@ -32,7 +32,7 @@ A path that is absolute, contains `..` or `\`, or appears twice makes the packag
 | `author` | optional | up to 60 characters |
 | `icon` | optional | path of a square PNG in the package, 180–1024 px. Without one Tide draws the first letter. |
 | `entry` | optional | path of the first page; default `index.html` |
-| `hosts` | optional | sites `tide.fetch`, `tide.image`, `tide.file` and `tide.embed` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
+| `hosts` | optional | sites `tide.fetch`, `tide.image`, `tide.file`, `tide.saveImage` and `tide.embed` may reach. `example.com` covers its subdomains. No scheme, path, port, `*`, IP address or bare public suffix such as `co.uk`. At most 20. |
 | `capabilities` | optional | any of `"player"` (use `tide.player`), `"login"` (requests to `hosts` carry the user's login, and `tide.login` works) and `"page"` (use `tide.embed`: pages of `hosts` appear inside the mini app with the user's login. A Tide before `tide.version` `6` refuses to install the package) |
 | `background` | optional | `{ "light": "#rrggbb", "dark": "#rrggbb" }`, drawn behind the status bar and while loading. A page that changes its colour while it runs sets `<meta name="theme-color">`, and the status bar follows |
 
@@ -124,8 +124,8 @@ Every function except `tide.t` and `tide.image` returns a Promise. A failure rej
 `bad_request` (wrong arguments, or not a full address), `denied` (the site is not in `hosts`, the address is not https on port 443, the capability is not declared, or the user has not just tapped), `verification` (the site wants to check that a person is there, and the user has not done it), `network`, `timeout`, `too_large`, `cancelled`, `limit`, `internal`.
 
 ### `tide.version`, `tide.platform`
-`10`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
-An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.translate === 'function'` (since `10`, with `prepareTranslation`), `typeof tide.embed === 'function'` (since `7`; `fill` and `whole` since `8`, `overlay` since `9`; an older one leaves them out), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
+`11`; `'ios'` or `'simulator'`. Do not branch on the platform except for diagnostics.
+An older Tide lacks what came later. Ask for the function, not for the number: `typeof tide.saveImage === 'function'` (since `11`), `typeof tide.player?.seek === 'function'` (since `11`, with `audio: true` compact audio mode), `typeof tide.translate === 'function'` (since `10`, with `prepareTranslation`), `typeof tide.embed === 'function'` (since `7`; `fill` and `whole` since `8`, `overlay` since `9`; an older one leaves them out), `typeof tide.openPage === 'function'` (since `6`), `typeof tide.file === 'function'` (since `5`), `typeof tide.image === 'function'` (since `4`).
 
 ### `tide.t(key, values?)` → string, `tide.locale`
 The text with that key from `i18n.json` in the user's language, at once (no Promise). `{name}` in the text is replaced by `values.name`; a
@@ -205,6 +205,28 @@ const zip = await new Blob(parts).arrayBuffer();
 - Tide keeps files on the device for as long as the site's cache headers allow, apart from the pictures: up to 200 MB per mini app, single ones up to about 10 MB. They are for this mini app only, count as
   its cache, and go when the user clears it or removes the mini app; `tide.cache.clear()` leaves them. The simulator keeps none. Keep what has to stay in IndexedDB.
 - There is no unpacking: read the ZIP yourself.
+
+### `tide.saveImage(url, options?)` → `true`
+Saves an image directly to the user's Photos library. Needs no capability.
+```js
+saveButton.addEventListener('click', async () => {
+  await tide.saveImage(item.fullUrl);
+});
+
+saveArtworkButton.addEventListener('click', async () => {
+  await tide.saveImage(item.origUrl, { referer: 'https://www.site.example/artworks/1' });
+});
+```
+- Works only right after a tap (`denied` otherwise), one tap for each call.
+- `url`, optional `referer` (sent without `#…`), and every redirect (at most 10, else `limit`) must be HTTPS on port 443 on a site in `hosts` without a user name or password (`denied`). Wrong arguments or non-full addresses reject with `bad_request`.
+- No login is sent, not even with `login`, and no cookie is kept: as with `credentials: 'omit'`, only the cookies of a passed check go along. A challenge response (`cf-mitigated: challenge`) rejects with `verification` without showing the check: call `tide.fetch` for the site first, then try again.
+- Any HTTP status other than 200 rejects with `network`.
+- Pictures only: `content-type` must be `image/…`. SVG and `+xml` types are refused (`denied`).
+- At most 50 MB (`too_large`), 30 seconds without data and 120 seconds in all (`timeout`).
+- One save at a time (`limit`): refused while another save, a page, a login or a check is open.
+- If Photos permission is denied, it rejects with `denied`. Cancelled (`cancelled`) if the mini app is closed, reloaded or parked meanwhile.
+- The log names only the site, never the address.
+- In the simulator the download and rules are verified, and writing to Photos is simulated without touching the computer's photo library (`simulatedSavedImages`).
 
 ### `tide.translate(texts, { to?, from? })` → `[{ text, from, status }]`
 Translates on the device with Apple's translation. It never asks the user anything and sends nothing to a server of Tide or of the mini app. Needs no capability.
@@ -346,23 +368,27 @@ await tide.player.open({
   episodes: [{ title: 'Episode 1' }, { title: 'Episode 2' }],
   index: 0,          // which one to start with
   position: 0,       // seconds
+  audio: false,      // true: compact audio bar instead of a 16:9 video canvas
   source: async index => ({ embed: 'https://player.example/?v=1', referer: 'https://site.example/play/1' }),
 });
 await tide.player.go(1);
+await tide.player.seek(30);
 await tide.player.close();
 ```
 - `source(index)` is asked when an episode is about to play, and ahead of time for the next one. Return either
   - `{ url, referer? }`: a video file or HLS list, played as is; or
   - `{ embed, referer }`: the page of an embedded player. Tide loads it out of sight and finds the video. `referer` is the page it is normally embedded in.
   Return a fresh address every time: signed ones expire. No DRM. Video and embed addresses need not be in `hosts`; http and https are both allowed. With `login`, the ones that are in `hosts` get the user's cookies.
+- `audio`: optional boolean (default `false`). When `true`, Tide shows a compact audio bar instead of a 16:9 video canvas. Tide also collapses into the compact audio bar automatically when the media has no video track.
+- `seek(position)`: jumps to `position` seconds (a non-negative finite number, clamped to the media's duration). Cancels any next-episode countdown and emits an updated `onchange` state. Rejects with `bad_request` if no player is open or `position` is invalid, and `denied` without the `player` capability.
 - One player per mini app. `open` again replaces the list. At the end Tide counts down 5 seconds and plays the next episode.
 - `state`: `loading`, `playing`, `paused`, `ended`, `failed` (with `message`), `closed`. `position` and `duration` are seconds and are present except in `loading` and `failed`. While playing it is called about every 2 seconds: save progress here.
 - `open` resolves when the request is accepted, not when the video plays.
 
 ## Host protocol (for the two implementations, not for mini apps)
 
-Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ list, title, titles, index, position }`, `player.go` `{ index }`, `player.close`, `log` `{ level, message }`,
-`login` `{ url, until? }` → boolean, `openPage` `{ url }` → `true`, `translate` `{ texts, to, from }` → `[{ text, from, status }]`, `prepareTranslation` `{ from, to }` → boolean, `embed.open` `{ id, url, content, hide?, background?, fill?, whole?, overlay?, frame }`, `embed.load` `{ id, url }`, `embed.frame` `{ id, frame }`, `embed.close` `{ id }`, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
+Calls through `__tideHost.call(op, data)`: `fetch`, `openURL`, `player.open` `{ list, title, titles, index, position, audio }`, `player.go` `{ index }`, `player.seek` `{ position }`, `player.close`, `log` `{ level, message }`,
+`login` `{ url, until? }` → boolean, `openPage` `{ url }` → `true`, `saveImage` `{ url, referer? }` → `true`, `translate` `{ texts, to, from }` → `[{ text, from, status }]`, `prepareTranslation` `{ from, to }` → boolean, `embed.open` `{ id, url, content, hide?, background?, fill?, whole?, overlay?, frame }`, `embed.load` `{ id, url }`, `embed.frame` `{ id, frame }`, `embed.close` `{ id }`, `cache.get` `{ key }` → `{ text, savedAt } | null`, `cache.set` `{ key, text }`, `cache.delete` `{ key }`, `cache.clear`,
 `image.stop` `{ addresses }`: no `<img>` shows these pictures any more. WebKit would go on loading them, so the host ends the requests; Chrome does it by itself.
 `tide.image` gives `/__tide__/image?url=…&referer=…`, both percent-encoded. The host answers it with GET, for pages of the mini app only, and trusts nothing in it.
 `tide.file` reads `/__tide__/file?url=…&referer=…` the same way, with the header `X-Tide-File: 1`. Without it the host answers 403 and asks no site: no tag, `import`, worker or link can send a header, and WebKit
@@ -377,8 +403,8 @@ and the status of the request sent again. Only the site's name is logged, no add
 Finding a video in an `embed`: 11 s, then one new attempt of 15 s, then `failed`. Found addresses are reused for at most one hour.
 A check by the site: one page per site at a time; calls that meet the check meanwhile wait for it, then each is sent once more. After the user has
 closed it, calls to that site fail with `verification` for 3 s without showing it again, so that calls that were already on their way do not open it once more. A mini app that is not on screen never shows it.
-`openPage` and `openURL`: `navigator.userActivation` in the API is only for a clear error. The host hears taps itself, in a script world the page cannot see, and one tap counts once, for 5 seconds. A page of `openPage`
-is a tab of the browser that is not in the list of tabs: no `tide`, no `tide-app:` addresses. Neither its address nor its title is logged or answered.
+`openPage`, `saveImage` and `openURL`: `navigator.userActivation` in the API is only for a clear error. The host hears taps itself, in a script world the page cannot see, and one tap counts once, for 5 seconds. A page of `openPage`
+is a tab of the browser that is not in the list of tabs: no `tide`, no `tide-app:` addresses. Neither its address nor its title is logged or answered. `saveImage` logs only the site name, never the address or query string.
 `embed`: `frame` is `[x, y, width, height]` in points of the mini app's window, all 0 while the element is not visible. `id` is new for every view; the host ignores calls with an old one, and the API events with one.
 The content is singled out by a style sheet in a script world of its own, built through `selectorText`, so an option can only ever be a selector or a colour. The log names the site, never the address.
 `translate`: the script sends one call after another, and the host answers a second one with `limit`. It checks the limits itself. The log names languages and numbers, never a text.

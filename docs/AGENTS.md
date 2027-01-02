@@ -41,8 +41,9 @@ All commands below assume the working directory is the mini app bundle folder co
 10. **Several mini apps, or automatic updates**: build a subscription, which the user adds once with a link (`More → Mini Apps → Add Subscription Link`):
    ```bash
    node sdk/bin/tideapp.mjs feed app-one app-two --name "My Mini Apps" -o site
+   node sdk/bin/tideapp.mjs feed app-one app-two --name "My Mini Apps" -o site --keep-existing
    ```
-   It writes one versioned package per app and `apps.json`; the whole folder goes to any https host (plain http works on a trusted home network, for example `python3 -m http.server` in that folder; Tide warns once when adding it, and updates it like an https one), and the link is the address of `apps.json`. Name every app each time you run it, raise `version` in `tideapp.json` for every change, and keep `id` the same. Upload only where the user asked you to: anyone with the link can download the files. The format is in `SPEC.md`, "Subscription".
+   It writes one versioned package per app and `apps.json`; the whole folder goes to any https host (plain http works on a trusted home network, for example `python3 -m http.server` in that folder; Tide warns once when adding it, and updates it like an https one), and the link is the address of `apps.json`. Name every app each time you run it, raise `version` in `tideapp.json` for every change, and keep `id` the same. Pass `--keep-existing` when rebuilding a multi-app subscription after updating only some apps: unchanged same-version `<id>-<version>.tideapp` archives are kept as-is without repacking, while still warning if a kept app's source files differ from the existing package. Upload only where the user asked you to: anyone with the link can download the files. The format is in `SPEC.md`, "Subscription".
 11. **Public sharing on GitHub (only if asked)**: Only when the user plans to publish a mini app or subscription publicly on GitHub for others, remind them to add the `tide-miniapp` topic to the repository—if they already have a public repo and `gh` CLI is installed, ask whether to run `gh repo edit --add-topic tide-miniapp`. Suggest putting the `apps.json` subscription link or a `.tideapp` download link in the repository README so other Tide users can find and install it via https://github.com/topics/tide-miniapp. Never suggest publishing—or push—mini apps meant for personal use, internal networks, or containing private information to a public repository.
 
 ### `steps.json` format for `tideapp run`
@@ -62,8 +63,10 @@ Write a JSON array (or `{ "steps": [...] }`) to test flows automatically in head
 - `page`: `{ "page": "close" }` (the user closes the page of `tide.openPage`). Open it with a real `tap` step. The site is never opened: a plain screen stands for it, and `simulatedPages` in `report.json` counts them. Say so when you report a test.
 - `embed`: `{ "embed": "tap" }` (a tap in the content of `tide.embed`, in the middle or at `"x"` and `"y"` from 0 to 1), `{ "embed": { "url": "https://site.example/2" } }` (the page went there by itself), `{ "embed": { "state": "page" } }` or `"failed"`, `{ "embed": { "overlay": true } }` or `false`. The site is never opened here either (`simulatedEmbeds`).
 - `translation`: `{ "translation": { "missing": ["ja"] } }` (languages that are not on the phone from now on; `[]` for none, as at the start), `{ "translation": { "prepare": false } }` (the user says no to the next `tide.prepareTranslation`; without it the language is there afterwards). Translations are only marked, `[zh-Hans] こんにちは`, never real (`simulatedTranslations`).
+- `saveImage`: `{ "saveImage": true }` or `{ "saveImage": false }` (whether the next `tide.saveImage` is allowed to write to Photos; default `true`). Downloads and host/content-type rules are verified against the site or `--map`, then writing to Photos is simulated (`simulatedSavedImages` in `report.json`).
+- `when`: optional condition on any step to run it only for matching runs — `{ "when": { "lang": "zh-Hans" }, "expect": { "text": "下载语言包" } }`. Supports `lang` (case-insensitive BCP-47 exact or prefix match such as `"zh"`), `theme` (`"light"` or `"dark"`), and `size` (named size or `<width>x<height>`); each accepts a string or non-empty string array, combined with AND across keys. Unmatched steps are recorded with `skipped: true` and do not fail the run; `tideapp check` validates `steps.json` and `when`.
 
-`report.json` in the output folder lists the steps with their durations, `tide` calls, player events, the player's requests for video (`media`: status and time) and errors. Look there first when a video does not start.
+`report.json` in the output folder lists the steps with their durations (and `skipped`/`reason` when filtered by `when`), `tide` calls, `images` loading summary (`total`, `loaded`, `pending`, `failed`, and sanitized `failures` with host/path only), player events, the player's requests for video (`media`: status and time) and errors. Look there first when a video does not start or thumbnails stay blank.
 
 ## 2. `tide` API Reference
 
@@ -71,7 +74,7 @@ Every method except `tide.t` and `tide.image` returns a `Promise` and rejects wi
 
 ```js
 // Runtime info (do not branch logic on platform except for diagnostics)
-tide.version;  // 10
+tide.version;  // 11
 tide.platform; // 'ios' | 'simulator'
 
 // Cross-origin HTTPS (port 443 only, max 8 MB, redirects only to declared hosts)
@@ -135,6 +138,28 @@ function unzipStored(buffer) {
 - Show the progress and a way to cancel: a few MB can take 10 seconds and more. Abort when the user moves on, or the file goes on loading and the next ones wait: 2 at once.
 - `err.code === 'verification'`: call `tide.fetch` for the site of the file, then ask again. After `abort()`, check `signal.aborted` before you show an error.
 - Limits: 50 MB, no login, no upload. For text and JSON use `tide.fetch`.
+
+### `tide.saveImage`
+Saves a high-resolution image directly to the user's Photos library (for example wallpapers or original illustrations). Needs no capability.
+```js
+saveButton.addEventListener('click', async () => {
+  if (typeof tide.saveImage !== 'function') {
+    await tide.openPage(item.fullUrl); // fallback on older Tide (< 11)
+    return;
+  }
+  try {
+    await tide.saveImage(item.fullUrl); // or { referer: 'https://www.site.example/artworks/1' }
+    toast(tide.t('savedToPhotos'));
+  } catch (err) {
+    if (err.code === 'verification') toast(tide.t('retryAfterVerify'));
+    else if (err.code !== 'limit') toast(err.message);
+  }
+});
+```
+- Call it right after a tap (`denied` otherwise), one tap per call, one save at a time (`limit`).
+- `url`, optional `referer`, and every redirect (up to 10) must be HTTPS on port 443 on sites declared in `hosts`. `credentials: 'omit'` (never sends login cookies; only passed challenge cookies).
+- Images only (`image/*`, never SVG/`+xml`), up to 50 MB (`too_large`). Non-200 status rejects with `network`; Photos permission denial rejects with `denied`.
+- **Older Tide**: check `typeof tide.saveImage === 'function'` (since `11`) and fall back to `tide.openPage(url)` (or `tide.openURL(url)`). No capability is needed, so older Tide builds still install the package cleanly.
 
 ### Covers in pieces, encoded or scrambled
 Some sites send the covers of a list as parts of a file (`cover.b_0`, `cover.b_1`), encoded, or with the tiles mixed up, and their script makes a `blob:` picture of them. That address means nothing outside the site's page, and there is
@@ -395,6 +420,7 @@ await tide.player.open({
   episodes: [{ title: 'Ep 1' }, { title: 'Ep 2' }],
   index: 0,
   position: 0, // resume seconds
+  audio: false, // set true for podcasts/audio to show the compact audio bar immediately
   source: async idx => {
     // Called on demand and prefetched for next episode. Always return a fresh URL/embed.
     // Video/embed addresses need not be in hosts; http and https are both allowed.
@@ -403,9 +429,12 @@ await tide.player.open({
     // return { embed: 'https://player.example/?v=1', referer: 'https://site.example/watch/1' };
   },
 });
+if (typeof tide.player.seek === 'function') await tide.player.seek(120); // jump to chapter without reopening
 await tide.player.go(1);
 await tide.player.close();
 ```
+- Set `audio: true` for audio-only/podcast streams so Tide opens directly in the compact audio bar (freeing screen space below); Tide also collapses automatically when media has no video track.
+- `tide.player.seek(position)` (since `tide.version` `11`) jumps to `position` seconds in the active player without rebuilding playback, cancels any next-episode countdown, and emits an updated `onchange` event. Check `typeof tide.player.seek === 'function'` on older Tide.
 
 ## 3. Phone Screen Design Guide
 

@@ -3,12 +3,13 @@
  * Used by the simulator shell/host and covered directly by unit tests.
  */
 export class PlayerQueueController {
-  constructor({ list = 1, title = '', titles = [], index = 0, position = 0, onState, onCountdown, onAdvance, onPreload, setIntervalFn = setInterval, clearIntervalFn = clearInterval } = {}) {
+  constructor({ list = 1, title = '', titles = [], index = 0, position = 0, audio = false, onState, onCountdown, onAdvance, onPreload, setIntervalFn = setInterval, clearIntervalFn = clearInterval } = {}) {
     this.list = list;
     this.title = title;
     this.titles = titles;
     this.index = index;
     this.position = position;
+    this.audio = Boolean(audio);
     this.duration = 0;
     this.state = 'loading';
     this.countdown = null;
@@ -128,6 +129,19 @@ export class PlayerQueueController {
   next() {
     if (!this.hasNext) return false;
     return this.go(this.index + 1);
+  }
+
+  seek(position) {
+    if (typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
+      return false;
+    }
+    this.cancelCountdown();
+    this.position = this.duration > 0 ? Math.min(this.duration, position) : position;
+    if (this.state === 'ended') {
+      this.state = 'paused';
+    }
+    this.emitState(this.state, { position: this.position, duration: this.duration });
+    return true;
   }
 
   close() {

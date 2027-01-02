@@ -40,18 +40,24 @@
       if (typeof options?.source !== 'function') bad('player.open needs a source(index) function.');
       if (!Array.isArray(episodes) || !episodes.length) bad('player.open needs at least one episode.');
       if (!Number.isInteger(index) || !episodes[index]) bad('player.open: index is outside the episode list.');
+      if (options.audio !== undefined && typeof options.audio !== 'boolean') bad('player.open: audio must be a boolean.');
       // The host may ask for the first source before it answers, so the new list counts at once; a refused one is undone.
       const before = [list, source], mine = list = ++lists;
       source = options.source;
       try {
         await call('player.open', { list, title: String(options.title ?? ''), index,
-          titles: episodes.map(e => String(e?.title ?? '')), position: Math.max(0, Number(options.position) || 0) });
+          titles: episodes.map(e => String(e?.title ?? '')), position: Math.max(0, Number(options.position) || 0),
+          audio: Boolean(options.audio) });
       } catch (error) {
         if (list === mine) [list, source] = before;
         throw error;
       }
     },
     go: index => call('player.go', { index }),
+    seek: async position => {
+      if (typeof position !== 'number' || !Number.isFinite(position) || position < 0) bad('player.seek needs a non-negative number of seconds.');
+      return call('player.seek', { position });
+    },
     close: () => call('player.close'),
   };
 
@@ -262,6 +268,15 @@
     throw new TideError(result, await response.text());
   };
 
+  // ----- saveImage: downloads a picture on the host and saves it directly to Photos -----
+  const saveImage = async (url, options) => {
+    if (options != null && (typeof options !== 'object' || Array.isArray(options))) bad('saveImage: options must be an object.');
+    const target = address(url);
+    const referer = options?.referer == null ? undefined : address(options.referer);
+    needsTap('saveImage');
+    return call('saveImage', { url: target, ...(referer ? { referer } : {}) });
+  };
+
   // ----- log: the user can copy it from the mini app's menu and hand it to whoever maintains the app -----
   const report = (level, message) => { host.call('log', { level, message: String(message).slice(0, 4000) }).catch(() => {}); };
   // WebKit's stack has only the places, Chrome's starts with the message.
@@ -355,7 +370,7 @@
 
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: false, configurable: false });
   define('tide', Object.freeze({
-    version: 10,
+    version: 11,
     platform: host.platform,
     locale: host.locale,
     t,
@@ -363,6 +378,7 @@
       body: options?.body, timeout: options?.timeout, responseType: options?.responseType, credentials: options?.credentials }),
     image,
     file,
+    saveImage,
     openURL: async url => call('openURL', tapped('openURL', url)),
     openPage: async url => call('openPage', tapped('openPage', url)),
     embed,

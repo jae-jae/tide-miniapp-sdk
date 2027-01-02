@@ -14,7 +14,7 @@ import {
   validateFetchUrlPolicy,
 } from './fetch-proxy.mjs';
 import { isHlsPlaylist, rewriteHlsPlaylist } from './hls.mjs';
-import { DownloadServer, FILE, PICTURE, RESERVED_FOLDER } from './download-proxy.mjs';
+import { DownloadServer, FILE, PICTURE, RESERVED_FOLDER, SAVE_IMAGE, openDownload } from './download-proxy.mjs';
 import { describeOriginMap, fetchThroughMap } from './origin-map.mjs';
 import { ProfileSession } from './profile.mjs';
 import { playerHeight, SCREEN_SIZES } from './screen-size.mjs';
@@ -219,6 +219,9 @@ export async function startSimulatorServer({
   let loginOpen = false;
   /** What the next `tide.login` of a headless run answers. */
   let nextLogin = null;
+  let savingImage = false;
+  let simulatedSavedImages = 0;
+  let nextSaveImage = null;
 
   const embedResolver = new EmbedResolver({ originMap: testOriginMap });
   const systemNet = net === 'system' ? createSystemFetch() : null;
@@ -702,6 +705,59 @@ export async function startSimulatorServer({
         return;
       }
 
+      if (op === 'saveImage') {
+        let site = '';
+        let parsedUrl = null;
+        let parsedReferer = null;
+        try {
+          if (typeof data?.url !== 'string') throw new TideFetchError('bad_request', 'Not a full address.');
+          try { parsedUrl = new URL(data.url); } catch { throw new TideFetchError('bad_request', 'Not a full address.'); }
+          site = parsedUrl.hostname;
+          if (data?.referer !== undefined && data?.referer !== null) {
+            if (typeof data.referer !== 'string') throw new TideFetchError('bad_request', 'Not a full address.');
+            try { parsedReferer = new URL(data.referer); } catch { throw new TideFetchError('bad_request', 'Not a full address.'); }
+          }
+          if (savingImage || activePage || loginOpen || challengeCoordinator.active) {
+            throw new TideFetchError('limit', 'Another page, login, verification, or image save is already in progress.');
+          }
+          savingImage = true;
+          let bytes = 0;
+          try {
+            const { body } = await openDownload(
+              SAVE_IMAGE,
+              { url: parsedUrl.href, referer: parsedReferer?.href ?? null },
+              manifest,
+              { cookieJar: profileSession, testOriginMap }
+            );
+            for await (const chunk of body) {
+              bytes += chunk.byteLength;
+            }
+          } finally {
+            savingImage = false;
+          }
+          const allow = nextSaveImage ?? true;
+          nextSaveImage = null;
+          if (!allow) throw new TideFetchError('denied', 'Photos permission denied (simulated).');
+          simulatedSavedImages += 1;
+          reply = { ok: true, value: true };
+          addCall({
+            at: new Date().toISOString(),
+            op,
+            summary: `${site} (${Math.round(bytes / 1024)} KB, simulated)`,
+            durationMs: Date.now() - startedAt,
+            ok: true,
+          });
+        } catch (err) {
+          const code = /^\d+$/.test(err?.code) ? 'network' : (err instanceof TideFetchError ? err.code : 'internal');
+          reply = { ok: false, code, message: err.message };
+          addCall({ at: new Date().toISOString(), op, summary: site || 'invalid address', durationMs: Date.now() - startedAt, ok: false, code, message: err.message });
+          addLog('warn', `tide.saveImage rejected [${code}]: ${err.message}`, 'image');
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(reply));
+        return;
+      }
+
       if (op === 'openPage') {
         let site = '';
         try {
@@ -857,20 +913,30 @@ export async function startSimulatorServer({
         return;
       }
 
-      if (op === 'player.open' || op === 'player.go' || op === 'player.close') {
+      if (op === 'player.open' || op === 'player.go' || op === 'player.seek' || op === 'player.close') {
         const caps = Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
         if (!caps.includes('player')) {
           reply = { ok: false, code: 'denied', message: 'Capability "player" is not declared in tideapp.json.' };
           addCall({ at: new Date().toISOString(), op, summary: 'missing player capability', durationMs: 0, ok: false, code: 'denied' });
           addLog('warn', `${op} rejected [denied]: capability "player" not declared.`, 'call');
+        } else if (op === 'player.open' && data.audio !== undefined && typeof data.audio !== 'boolean') {
+          reply = { ok: false, code: 'bad_request', message: 'player.open: audio must be a boolean.' };
+          addCall({ at: new Date().toISOString(), op, summary: 'invalid audio flag', durationMs: 0, ok: false, code: 'bad_request' });
+          addLog('warn', `${op} rejected [bad_request]: audio must be a boolean.`, 'call');
+        } else if (op === 'player.seek' && (typeof data?.position !== 'number' || !Number.isFinite(data.position) || data.position < 0)) {
+          reply = { ok: false, code: 'bad_request', message: 'player.seek needs a non-negative number of seconds.' };
+          addCall({ at: new Date().toISOString(), op, summary: 'invalid seek position', durationMs: 0, ok: false, code: 'bad_request' });
+          addLog('warn', `${op} rejected [bad_request]: invalid seek position.`, 'call');
         } else {
           reply = { ok: true, value: true };
           const summary =
             op === 'player.open'
-              ? `${data.title || ''} (${data.titles?.length ?? 0} eps, start #${(data.index ?? 0) + 1})`
+              ? `${data.title || ''} (${data.titles?.length ?? 0} eps, start #${(data.index ?? 0) + 1}${data.audio === true ? ', audio' : ''})`
               : op === 'player.go'
                 ? `episode #${(data.index ?? 0) + 1}`
-                : 'close';
+                : op === 'player.seek'
+                  ? `seek ${data.position.toFixed(1)}s`
+                  : 'close';
           addCall({ at: new Date().toISOString(), op, summary, durationMs: 0, ok: true });
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1152,8 +1218,9 @@ export async function startSimulatorServer({
     apiToken,
     registerMediaSource,
     setNextLogin: value => { nextLogin = value; },
+    setSaveImage: value => { nextSaveImage = value; },
     setTranslation: step => translation.set(step),
-    getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, blockedCalls, simulatedPages, simulatedEmbeds, simulatedTranslations, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
+    getState: () => ({ manifest, locale, calls: [...calls], verificationCalls, blockedCalls, simulatedPages, simulatedEmbeds, simulatedTranslations, simulatedSavedImages, logs: [...logs], playerEvents: [...playerEvents], media: [...media] }),
     async close() {
       clearTimeout(reloadTimer);
       try { watcher?.close(); } catch {}

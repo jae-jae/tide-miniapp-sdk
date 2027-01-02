@@ -19,6 +19,10 @@ export const FILE = Object.freeze({
   // Packed for the way, its size would say nothing about the progress.
   headers: { accept: '*/*', 'accept-encoding': 'identity' },
 });
+export const SAVE_IMAGE = Object.freeze({
+  name: 'picture', maxBytes: 50 * 1024 * 1024, totalMs: 120_000,
+  headers: PICTURE.headers, imageOnly: true, optionalReferer: true,
+});
 /** `tide.file` sends it. Nothing that could run a file or show it as a page can: a tag, `import`, `Worker` or a link. */
 const FILE_HEADER = 'x-tide-file';
 /** In the answer to `tide.file`: the status of the site if it is not 200, or the code of the error, whose message is the body. */
@@ -52,9 +56,10 @@ export async function openDownload(kind, { url: address, referer: from }, manife
   cookieJar = null, testOriginMap = null, signal = undefined, idleMs = IDLE_MS, totalMs = kind.totalMs,
 } = {}) {
   const hosts = Array.isArray(manifest?.hosts) ? manifest.hosts : [];
+  const imageOnly = kind === PICTURE || Boolean(kind.imageOnly);
   let url = parse(address);
-  const referer = parse(from);
-  const refused = refusal(url, hosts) ?? (refusal(referer, hosts) && `the referer ${refusal(referer, hosts)}`);
+  const referer = kind.optionalReferer && from == null ? null : parse(from);
+  const refused = refusal(url, hosts) ?? (referer && refusal(referer, hosts) && `the referer ${refusal(referer, hosts)}`);
   if (refused) throw new TideFetchError('denied', refused);
 
   const controller = new AbortController();
@@ -71,7 +76,7 @@ export async function openDownload(kind, { url: address, referer: from }, manife
 
   try {
     for (let redirects = 0; ; redirects++) {
-      const headers = { ...kind.headers, 'user-agent': IPHONE_SAFARI_UA, referer: referer.href };
+      const headers = { ...kind.headers, 'user-agent': IPHONE_SAFARI_UA, ...(referer ? { referer: referer.href } : {}) };
       const cookies = await cookieJar?.getCookiesForUrl(url, { onlyNames: CHALLENGE_COOKIE_NAMES });
       if (cookies?.length) headers.cookie = formatCookieHeader(cookies);
       const mapped = mappedAddress(testOriginMap, url);
@@ -98,15 +103,15 @@ export async function openDownload(kind, { url: address, referer: from }, manife
       }
       if (response.status !== 200) fail(response.status >= 200 && response.status <= 599 ? String(response.status) : 'network', `answered ${response.status}`);
       const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-      if (kind === PICTURE && !isPicture(type)) fail('denied', `answered ${type ? `with ${type}` : 'without a type'}, which is not allowed for a picture`);
+      if (imageOnly && !isPicture(type)) fail('denied', `answered ${type ? `with ${type}` : 'without a type'}, which is not allowed for a picture`);
       const tooLarge = () => fail('too_large', `sent more than ${kind.maxBytes / 1024 / 1024} MB`);
       if (Number(response.headers.get('content-length')) > kind.maxBytes) tooLarge();
 
       // What sites sent as a file is only ever data, whatever they call it.
-      const seen = kind === PICTURE ? { 'content-type': type }
+      const seen = imageOnly ? { 'content-type': type }
         : { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; sandbox" };
       const isPacked = !['', 'identity'].includes(response.headers.get('content-encoding')?.toLowerCase() ?? '');
-      for (const name of kind === PICTURE ? ['cache-control', 'expires'] : isPacked ? [] : ['content-length']) {
+      for (const name of imageOnly ? ['cache-control', 'expires'] : isPacked ? [] : ['content-length']) {
         if (response.headers.has(name)) seen[name] = response.headers.get(name);
       }
       const body = async function* () {

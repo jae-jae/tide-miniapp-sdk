@@ -43,7 +43,7 @@
   let lastLogsCount = 0;
 
   // Player state
-  let queue = null; // { list, title, titles, index, position }
+  let queue = null; // { list, title, titles, index, position, audio, pendingSeek }
   let playRunId = 0;
   let hasStartedPlaying = false;
   let episodeFailed = false;
@@ -183,6 +183,22 @@
     apiPost('/api/player-event', payload).catch(() => {});
   }
 
+  function setAudioMode(enabled) {
+    const on = Boolean(enabled);
+    playerDock.classList.toggle('audio-mode', on);
+    playerDock.dataset.audio = String(on);
+    statusBar.classList.toggle('audio-mode', on);
+  }
+
+  function syncAudioModeFromVideo() {
+    if (!queue || queue.audio || video.readyState < 1) return;
+    if (video.videoWidth === 0 && video.videoHeight === 0) {
+      setAudioMode(true);
+    } else {
+      setAudioMode(false);
+    }
+  }
+
   function stopTimers() {
     clearInterval(progressTimer);
     progressTimer = null;
@@ -317,6 +333,7 @@
     currentSourceMeta = null;
 
     playerDock.classList.remove('hidden');
+    setAudioMode(queue.audio);
     statusBar.classList.add('player-open');
     statusBar.style.backgroundColor = '';
     statusBar.style.color = '';
@@ -350,7 +367,10 @@
 
       video.muted = true; // muted by default per spec
       video.src = config.shellOrigin + resolved.proxyUrl;
-      video.dataset.startPos = String(startPosition || 0);
+      const effectiveStart = queue.pendingSeek !== null && queue.pendingSeek !== undefined
+        ? queue.pendingSeek
+        : (startPosition || 0);
+      video.dataset.startPos = String(effectiveStart);
       video.load();
       video.play().catch(err => {
         if (myRun !== playRunId || !queue) return;
@@ -387,6 +407,7 @@
     video.removeAttribute('src');
     video.load();
     playerDock.classList.add('hidden');
+    setAudioMode(false);
     statusBar.classList.remove('player-open');
     playerInfoStrip.classList.add('hidden');
     applyTheme();
@@ -400,12 +421,26 @@
 
   // Video element events
   video.addEventListener('loadedmetadata', () => {
-    const startPos = Number(video.dataset.startPos || '0');
-    if (startPos > 0 && Number.isFinite(video.duration) && startPos < video.duration) {
-      video.currentTime = startPos;
+    const startPos = queue && queue.pendingSeek !== null && queue.pendingSeek !== undefined
+      ? queue.pendingSeek
+      : Number(video.dataset.startPos || '0');
+    if (queue) queue.pendingSeek = null;
+    if (startPos > 0 && Number.isFinite(video.duration) && video.duration > 0) {
+      video.currentTime = Math.min(video.duration, Math.max(0, startPos));
     }
     video.dataset.startPos = '0';
+    syncAudioModeFromVideo();
     updateControls();
+  });
+
+  video.addEventListener('loadeddata', () => {
+    syncAudioModeFromVideo();
+  });
+
+  video.addEventListener('seeked', () => {
+    if (!queue || !hasStartedPlaying || episodeFailed) return;
+    updateControls();
+    emitPlayerState(video.ended ? 'ended' : video.paused ? 'paused' : 'playing');
   });
 
   video.addEventListener('playing', () => {
@@ -679,7 +714,10 @@
               titles: data.titles || [],
               index: data.index || 0,
               position: data.position || 0,
+              audio: Boolean(data.audio),
+              pendingSeek: null,
             };
+            setAudioMode(queue.audio);
             preloaded.clear();
             preloading.clear();
             port.postMessage({ type: 'reply', id, reply });
@@ -691,8 +729,34 @@
               port.postMessage({ type: 'reply', id, reply: { ok: false, code: 'bad_request', message: 'Invalid episode index' } });
               return;
             }
+            queue.pendingSeek = null;
             port.postMessage({ type: 'reply', id, reply });
             loadEpisode(data.index, 0);
+            return;
+          }
+          if (op === 'player.seek') {
+            if (!queue) {
+              port.postMessage({ type: 'reply', id, reply: { ok: false, code: 'bad_request', message: 'No player is open.' } });
+              return;
+            }
+            if (typeof data?.position !== 'number' || !Number.isFinite(data.position) || data.position < 0) {
+              port.postMessage({ type: 'reply', id, reply: { ok: false, code: 'bad_request', message: 'Invalid seek position.' } });
+              return;
+            }
+            clearInterval(countdownTimer);
+            countdownTimer = null;
+            countdownRemaining = null;
+            playerCountdown.classList.add('hidden');
+            if (Number.isFinite(video.duration) && video.duration > 0) {
+              const target = Math.min(video.duration, Math.max(0, data.position));
+              video.currentTime = target;
+              updateControls();
+              emitPlayerState(video.paused ? 'paused' : 'playing', { position: target, duration: video.duration });
+            } else {
+              queue.pendingSeek = data.position;
+              video.dataset.startPos = String(data.position);
+            }
+            port.postMessage({ type: 'reply', id, reply: { ok: true, value: true } });
             return;
           }
           if (op === 'player.close') {
@@ -710,6 +774,9 @@
           }
           if (op === 'embed.load' && embed?.id === data.id) showEmbed(data.url);
           if (op === 'embed.close' && embed?.id === data.id) closeEmbed();
+          if (op === 'saveImage') {
+            showToast('Saved image (simulated)');
+          }
           if (op === 'openURL') {
             showToast(`openURL: ${data?.url || ''}`);
           }

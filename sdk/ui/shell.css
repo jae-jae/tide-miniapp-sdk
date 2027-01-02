@@ -93,6 +93,10 @@ body {
   color: #ffffff !important;
 }
 
+.status-bar.player-open.audio-mode {
+  background: #141923 !important;
+}
+
 .sb-time {
   font-size: 15px;
   font-weight: 600;
@@ -138,6 +142,104 @@ body {
   display: block;
   object-fit: contain;
   background: #000;
+}
+
+.player-audio-badge {
+  display: none;
+}
+
+.player-dock.audio-mode {
+  height: 96px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px 12px 12px;
+  background: linear-gradient(135deg, #141923 0%, #1c2433 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.player-dock.audio-mode video {
+  display: none;
+}
+
+.player-dock.audio-mode .player-top-bar,
+.player-dock.audio-mode .player-controls {
+  position: static;
+  padding: 0;
+  background: none;
+}
+
+.player-dock.audio-mode .player-top-bar {
+  gap: 8px;
+}
+
+.player-dock.audio-mode .player-audio-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(255, 107, 79, 0.22);
+  color: #ff8a70;
+  font-size: 12px;
+  font-weight: 700;
+  flex: none;
+}
+
+.player-dock.audio-mode .player-overlay {
+  top: 38px;
+  z-index: 5;
+  flex-direction: row;
+  padding: 0 12px 6px;
+  gap: 10px;
+  background: linear-gradient(135deg, #141923 0%, #1c2433 100%);
+}
+
+.player-dock.audio-mode .player-overlay .spinner {
+  width: 18px;
+  height: 18px;
+  border-width: 2px;
+  flex: none;
+}
+
+.player-dock.audio-mode .countdown-title {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.player-dock.audio-mode .countdown-actions {
+  gap: 6px;
+  flex: none;
+}
+
+.player-dock.audio-mode .pill-btn {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+
+.player-dock.audio-mode .notice-title {
+  font-size: 12px;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-dock.audio-mode .notice-url {
+  max-width: 45%;
+  padding: 4px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
 }
 
 .player-top-bar {

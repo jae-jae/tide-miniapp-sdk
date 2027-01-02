@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkPackage } from './manifest.mjs';
-import { packPackage } from './pack.mjs';
+import { checkPackage, loadPackageFiles } from './manifest.mjs';
+import { DEV_FILES, packPackage } from './pack.mjs';
 
 export const FEED_FILE = 'apps.json';
 export const FEED_LIMITS = { apps: 50, name: 40, description: 200 };
@@ -32,11 +32,25 @@ function isApp(target) {
     : target.endsWith('.tideapp');
 }
 
+function packageFilesEqual(target, existingZipPath) {
+  const src = loadPackageFiles(target);
+  const dst = loadPackageFiles(existingZipPath);
+  if (src.kind === 'dir') {
+    for (const devFile of DEV_FILES) src.files.delete(devFile);
+  }
+  if (src.files.size !== dst.files.size) return false;
+  for (const [key, buf] of src.files) {
+    const other = dst.files.get(key);
+    if (!other || !buf.equals(other)) return false;
+  }
+  return true;
+}
+
 /**
  * Writes the packages and the list of a subscription into `outDir`.
  * Package names carry the version, so a cache on the way never serves an old one for a new version.
  */
-export function buildFeed(sources, { outDir, name, description } = {}) {
+export function buildFeed(sources, { outDir, name, description, keepExisting = false } = {}) {
   const dir = path.resolve(outDir);
   const listPath = path.join(dir, FEED_FILE);
   const previous = readPrevious(listPath);
@@ -64,12 +78,28 @@ export function buildFeed(sources, { outDir, name, description } = {}) {
 
   fs.mkdirSync(dir, { recursive: true });
   const warnings = [];
+  const reused = [];
   const apps = reports.map(({ target, report }) => {
     const { id, version, name: appName } = report.manifest;
     const file = `${id}-${version}.tideapp`;
     const out = path.join(dir, file);
-    if (fs.statSync(target).isDirectory()) packPackage(target, out);
-    else if (target !== out) fs.copyFileSync(target, out);
+    if (keepExisting && fs.existsSync(out)) {
+      if (!fs.statSync(out).isFile()) {
+        throw new Error(`Existing path ${file} is not a valid package file for ${id} v${version}.`);
+      }
+      const existingReport = checkPackage(out);
+      if (!existingReport.ok || existingReport.manifest?.id !== id || existingReport.manifest?.version !== version) {
+        throw new Error(`Existing package ${file} is invalid or does not match ${id} v${version}.`);
+      }
+      if (!packageFilesEqual(target, out)) {
+        warnings.push(`${id} source files differ from existing ${file} (kept existing package). Raise "version" in tideapp.json to publish the changes.`);
+      }
+      reused.push(id);
+    } else if (fs.statSync(target).isDirectory()) {
+      packPackage(target, out);
+    } else if (target !== out) {
+      fs.copyFileSync(target, out);
+    }
     const sha256 = crypto.createHash('sha256').update(fs.readFileSync(out)).digest('hex');
     const before = previous?.apps?.find(app => app.id === id);
     if (before?.version === version && before.sha256 && before.sha256 !== sha256) {
@@ -82,7 +112,7 @@ export function buildFeed(sources, { outDir, name, description } = {}) {
   }
   const feed = { tideapps: 1, name: title, ...(about && { description: about }), apps };
   fs.writeFileSync(listPath, `${JSON.stringify(feed, null, 2)}\n`);
-  return { ok: true, feed, listPath, warnings };
+  return { ok: true, feed, listPath, warnings, reused };
 }
 
 function readPrevious(listPath) {

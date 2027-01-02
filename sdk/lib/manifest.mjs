@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { classifyArchivePath, readZip } from './zip.mjs';
 import { I18N_FILE, checkI18n, checkTextUse, localizeManifest, textByLanguage } from './i18n.mjs';
+import { checkSteps } from './steps.mjs';
 
 export const LIMITS = {
   maxTotalBytes: 32 * 1024 * 1024,
@@ -170,7 +171,7 @@ export function loadPackageFiles(targetPath) {
 
 /**
  * Strips comments and string/template literals from JS for accurate static pattern scanning.
- * Also yields the literal addresses given to `tide.fetch(...)`, `tide.image(...)`, `tide.file(...)` and `tide.embed(...)`, and what needs the login or page capability.
+ * Also yields the literal addresses given to `tide.fetch(...)`, `tide.image(...)`, `tide.file(...)`, `tide.saveImage(...)` and `tide.embed(...)`, and what needs the login or page capability.
  */
 function scanJavaScript(code) {
   const issues = [];
@@ -230,8 +231,8 @@ function scanJavaScript(code) {
     if (ch === "'" || ch === '"' || ch === '`') {
       const beforeQuote = stripped.slice(-400);
       const str = skipString(ch);
-      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image|file|embed)\s*\(\s*$/)?.[1]
-        ?? beforeQuote.match(/\btide\s*\.\s*(image|file)\s*\([^()]*\breferer\s*:\s*$/)?.[1];
+      const call = beforeQuote.match(/\btide\s*\.\s*(fetch|image|file|saveImage|embed)\s*\(\s*$/)?.[1]
+        ?? beforeQuote.match(/\btide\s*\.\s*(image|file|saveImage)\s*\([^()]*\breferer\s*:\s*$/)?.[1];
       if (call) {
         const cleanUrl = str.content.split('${')[0];
         if (/^https?:\/\//i.test(cleanUrl)) {
@@ -747,6 +748,13 @@ export function checkPackage(targetPath) {
         errors.push({ ...issue, file: filePath });
       }
     }
+  }
+
+  const stepsBuf = files.get('steps.json');
+  if (stepsBuf) {
+    const stepsCheck = checkSteps(stepsBuf);
+    errors.push(...stepsCheck.errors);
+    warnings.push(...stepsCheck.warnings);
   }
 
   return {

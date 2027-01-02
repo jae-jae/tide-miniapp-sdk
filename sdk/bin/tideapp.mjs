@@ -16,7 +16,7 @@ Usage:
   tideapp new <dir> --id <id> --name <name>   Create a mini app from MiniApps/template
   tideapp check <dir|file.tideapp> [--json]   Validate manifest, limits, CSP and paths
   tideapp pack <dir> [-o file.tideapp]        Validate and package into a .tideapp ZIP
-  tideapp feed <dir|file.tideapp…> --name <name> -o <outDir>
+  tideapp feed <dir|file.tideapp…> --name <name> [--keep-existing] -o <outDir>
                                               Package several mini apps and write the subscription list
   tideapp dev <dir> [--port N] [--dark] [--lang <language>] [--size <size>] [--map <site>=<server>]
               [--net system] [--open]         Start simulator dev server
@@ -58,7 +58,7 @@ function parseFlags(args) {
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
-        if (['json', 'dark', 'light', 'both', 'open', 'help', 'watch'].includes(key) || !next || next.startsWith('-')) {
+        if (['json', 'dark', 'light', 'both', 'open', 'help', 'watch', 'keep-existing'].includes(key) || !next || next.startsWith('-')) {
           set(key, true);
         } else {
           set(key, next);
@@ -121,6 +121,7 @@ async function main() {
   let simulated = {};
   try {
     if ((flags.map || flags.size !== undefined || flags.net !== undefined) && cmd !== 'dev' && cmd !== 'run') throw new Error('--map, --size and --net only work with dev and run.');
+    if (flags['keep-existing'] !== undefined && cmd !== 'feed') throw new Error('--keep-existing only works with feed.');
     simulated = { testOriginMap: parseOriginMap(flags.map), size: parseScreenSize(flags.size), net: parseNet(flags.net) };
   } catch (err) {
     console.error(`Error: ${err.message}`);
@@ -190,7 +191,7 @@ async function main() {
   if (cmd === 'feed') {
     const out = typeof flags.o === 'string' ? flags.o : typeof flags.out === 'string' ? flags.out : '';
     if (!positionals.length || !out) {
-      console.error('Usage: tideapp feed <dir|file.tideapp…> --name <name> [--description <text>] -o <outDir>');
+      console.error('Usage: tideapp feed <dir|file.tideapp…> --name <name> [--description <text>] [--keep-existing] -o <outDir>');
       process.exit(2);
     }
     try {
@@ -198,12 +199,14 @@ async function main() {
         outDir: out,
         name: typeof flags.name === 'string' ? flags.name : undefined,
         description: typeof flags.description === 'string' ? flags.description : undefined,
+        keepExisting: Boolean(flags['keep-existing']),
       });
       if (!res.ok) {
         for (const { target, report } of res.failed) console.error(formatCheckReport(report, target));
         process.exit(1);
       }
-      for (const app of res.feed.apps) console.log(`  ${app.name} (${app.id}) v${app.version} → ${app.url}`);
+      const reused = new Set(res.reused ?? []);
+      for (const app of res.feed.apps) console.log(`  ${app.name} (${app.id}) v${app.version} → ${app.url}${reused.has(app.id) ? ' (kept existing)' : ''}`);
       for (const warning of res.warnings) console.log(`  WARN  ${warning}`);
       console.log(`Wrote ${res.listPath} with ${res.feed.apps.length} mini app(s).`);
       console.log(`Upload the whole folder to any https host, or serve it over http on a network you trust. The subscription link is the address of ${path.basename(res.listPath)}.`);
